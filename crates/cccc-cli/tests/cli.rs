@@ -1469,3 +1469,227 @@ fn format_json_flag_overrides_config_table() {
     serde_json::from_str::<serde_json::Value>(&stdout_of(&out)).expect("valid JSON");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ----- paths on stdin --------------------------------------------------------
+
+/// A fresh temp dir with `count` TypeScript files, one function each.
+fn piped_corpus(name: &str, count: usize) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for i in 0..count {
+        std::fs::write(
+            dir.join(format!("f{i}.ts")),
+            format!("function fn{i}() {{ if (true) {{ return {i}; }} return 0; }}"),
+        )
+        .unwrap();
+    }
+    dir
+}
+
+fn piped_json(paths: &str, args: &[&str]) -> serde_json::Value {
+    let out = Command::cargo_bin("cccc")
+        .unwrap()
+        .args(["--no-config", "--stdin"])
+        .args(args)
+        .write_stdin(paths)
+        .assert()
+        .success();
+    serde_json::from_slice(&out.get_output().stdout).expect("valid JSON")
+}
+
+#[test]
+fn stdin_paths_are_analyzed_in_one_report() {
+    let dir = piped_corpus("cccc_stdin_batch", 3);
+    let list = (0..3)
+        .map(|i| dir.join(format!("f{i}.ts")).display().to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+
+    let v = piped_json(&list, &[]);
+    assert_eq!(v["summary"]["file_count"], 3);
+    let mut names: Vec<&str> = v["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["path"].as_str().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        ["f0.ts", "f1.ts", "f2.ts"]
+            .iter()
+            .map(|n| { dir.join(n).to_str().unwrap().to_string() })
+            .collect::<Vec<_>>()
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn stdin_paths_combine_with_argument_paths() {
+    let dir = piped_corpus("cccc_stdin_batch_mixed", 2);
+    let arg = "tests/fixtures/sample.ts";
+
+    let v = piped_json(
+        &format!(
+            "{}\n{}\n",
+            dir.join("f0.ts").display(),
+            dir.join("f1.ts").display()
+        ),
+        &[arg],
+    );
+    assert_eq!(v["summary"]["file_count"], 3, "argument + piped paths");
+    assert!(
+        v["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["path"] == arg),
+        "the argument path is still analyzed"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn stdin_handles_a_large_batch() {
+    // Far past any plausible ARG_MAX for one exec; the point is that the batch
+    // never has to fit in the argument list.
+    let dir = piped_corpus("cccc_stdin_batch_large", 2000);
+    let list: String = (0..2000)
+        .map(|i| format!("{}\n", dir.join(format!("f{i}.ts")).display()))
+        .collect();
+
+    let v = piped_json(&list, &[]);
+    assert_eq!(v["summary"]["file_count"], 2000);
+    assert_eq!(v["summary"]["function_count"], 2000);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn stdin0_splits_on_nul() {
+    let dir = piped_corpus("cccc_stdin0_batch", 2);
+    let list = format!(
+        "{}\0{}\0",
+        dir.join("f0.ts").display(),
+        dir.join("f1.ts").display()
+    );
+
+    let v = piped_json(&list, &["--stdin0"]);
+    assert_eq!(v["summary"]["file_count"], 2);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn stdin0_works_without_arguments() {
+    let dir = piped_corpus("cccc_stdin0_flagonly", 1);
+    let v = piped_json(&format!("{}\0", dir.join("f0.ts").display()), &["--stdin0"]);
+    assert_eq!(v["summary"]["file_count"], 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn stdin_path_that_does_not_exist_is_an_error() {
+    Command::cargo_bin("cccc")
+        .unwrap()
+        .args(["--no-config", "--stdin"])
+        .write_stdin("/no/such/piped/path-xyz.ts\n")
+        .assert()
+        .failure()
+        .code(2)
+        .stderr(predicates::str::contains(
+            "path does not exist: /no/such/piped/path-xyz.ts",
+        ));
+}
+
+#[test]
+fn stdin_with_no_paths_at_all_is_an_usage_error() {
+    // Nothing to analyze and no flag saying where to look: clap requires a path
+    // or `--stdin`/`--stdin0`.
+    Command::cargo_bin("cccc")
+        .unwrap()
+        .args(["--no-config"])
+        .assert()
+        .failure()
+        .code(2)
+        .stderr(predicates::str::contains("Usage:"));
+}
+
+#[test]
+fn stdin_paths_are_cached_like_arguments() {
+    let dir = piped_corpus("cccc_stdin_batch_cache", 1);
+    let cache = dir.join("cache.bin");
+    let list = format!("{}\n", dir.join("f0.ts").display());
+
+    let run = || {
+        Command::cargo_bin("cccc")
+            .unwrap()
+            .args(["--no-config", "--cache-file"])
+            .arg(&cache)
+            .arg("--stdin")
+            .write_stdin(list.clone())
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone()
+    };
+
+    let cold = run();
+    assert!(cache.is_file(), "piped paths are cacheable like arguments");
+    let warm = run();
+    assert_eq!(cold, warm, "a warm run over piped paths is identical");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn stdin_strips_cr_from_crlf_input() {
+    // A pipe that emits CRLF must not turn every path into a nonexistent one.
+    let v = piped_json(
+        "tests/fixtures/sample.ts\r\ntests/fixtures/sample.ts\r\n",
+        &[],
+    );
+    assert_eq!(
+        v["summary"]["file_count"], 1,
+        "the CR is stripped, paths dedupe"
+    );
+}
+
+#[test]
+fn stdin_that_cannot_be_read_is_an_error() {
+    // Invalid UTF-8 in the piped list surfaces as a read error rather than a
+    // silently truncated batch.
+    Command::cargo_bin("cccc")
+        .unwrap()
+        .args(["--no-config", "--stdin"])
+        .write_stdin(vec![0xff, 0xfe, b'\n'])
+        .assert()
+        .failure()
+        .code(2)
+        .stderr(predicates::str::contains("cannot read paths from stdin"));
+}
+
+#[test]
+fn stdin_is_refused_on_a_terminal() {
+    // The binary under test inherits assert_cmd's pipe, so drive the refusal
+    // through a pty: `script` gives the child a terminal on stdin.
+    let out = std::process::Command::new("script")
+        .args(["-q", "/dev/null"])
+        .arg(assert_cmd::cargo::cargo_bin!("cccc"))
+        .args(["--no-config", "--stdin"])
+        .stdin(std::process::Stdio::null())
+        .output();
+    // `script` is unavailable on some platforms; skip rather than fail there.
+    let Ok(out) = out else { return };
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stderr.contains("stdin is a terminal") || stdout.contains("stdin is a terminal"),
+        "expected the terminal refusal, got stdout={stdout:?} stderr={stderr:?}"
+    );
+}

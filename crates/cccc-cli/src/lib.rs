@@ -13,6 +13,13 @@
 //! analyze one file and its default extensions, via the [`lang::LANGUAGES`]
 //! registry.
 //!
+//! `--stdin` reads *paths* from stdin — one per line, or NUL-separated with
+//! `--stdin0` — and appends them to the given paths. That is how an arbitrarily
+//! large batch reaches one report without hitting the OS argument limit:
+//! `git ls-files | cccc --stdin` (or `git ls-files -z | cccc --stdin0`). Piped
+//! paths are ordinary inputs: they are walked or read exactly like arguments,
+//! and they take part in the results cache.
+//!
 //! ## Exit codes
 //!
 //! [`run`] returns a process exit code with a consistent meaning:
@@ -21,8 +28,8 @@
 //! - `1` — a `--max-cognitive`/`--max-cyclomatic` threshold was exceeded
 //!   (the CI gate).
 //! - `2` — unable to proceed: a given path does not exist, a config/`--lang`
-//!   value was invalid, or the worker pool could not be created. (clap's own
-//!   usage errors also exit `2`.)
+//!   value was invalid, a path piped in on stdin did not exist, or the worker
+//!   pool could not be created. (clap's own usage errors also exit `2`.)
 
 mod cache;
 mod cli;
@@ -32,7 +39,8 @@ mod output;
 mod walk;
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
+use std::io::{IsTerminal, Read};
+use std::path::{Path, PathBuf};
 
 use clap::parser::ValueSource;
 use clap::{CommandFactory, FromArgMatches};
@@ -217,10 +225,41 @@ fn run_on_current_thread() -> i32 {
     // A path that doesn't exist is almost always a typo, so fail loudly rather
     // than silently reporting "no files". (A path that exists but contains no
     // matching files is still treated as an empty, successful run below.)
+    let mut walk_paths: Vec<PathBuf> = cli.paths.clone();
+    let read_stdin = cli.stdin || cli.stdin0;
+
     let mut any_missing = false;
-    for path in cli.paths.iter().filter(|p| !p.exists()) {
-        eprintln!("cccc: path does not exist: {}", path.display());
-        any_missing = true;
+    for path in &walk_paths {
+        if !path.exists() {
+            eprintln!("cccc: path does not exist: {}", path.display());
+            any_missing = true;
+        }
+    }
+    if any_missing {
+        return 2;
+    }
+
+    // Paths piped in on stdin join the ones given as arguments: the same
+    // existence check, the same walk, the same report. This is what lets an
+    // argument-list-sized batch (any size) reach one report.
+    if read_stdin {
+        match read_stdin_paths(cli.stdin0) {
+            Ok(piped) => {
+                // `git ls-files` output ends with a newline; the split leaves a
+                // trailing empty entry that is not a path.
+                for path in piped.into_iter().filter(|p| !p.as_os_str().is_empty()) {
+                    if !path.exists() {
+                        eprintln!("cccc: path does not exist: {}", path.display());
+                        any_missing = true;
+                    }
+                    walk_paths.push(path);
+                }
+            }
+            Err(e) => {
+                eprintln!("cccc: {e}");
+                return 2;
+            }
+        }
     }
     if any_missing {
         return 2;
@@ -280,7 +319,7 @@ fn run_on_current_thread() -> i32 {
     // when needed — see [`cache::LazyGitIndex`] — and only prepared at all
     // when there is an existing cache to validate against.
     let git_index = cache_path.as_ref().filter(|p| p.exists()).map(|_| {
-        let root = match cli.paths.first() {
+        let root = match walk_paths.first() {
             Some(p) if p.is_dir() => p.clone(),
             Some(p) => p
                 .parent()
@@ -292,7 +331,7 @@ fn run_on_current_thread() -> i32 {
         cache::LazyGitIndex::new(root)
     });
 
-    let files = walk::collect_files(&cli.paths, &exts, no_ignore, exclude.as_ref(), jobs);
+    let files = walk::collect_files(&walk_paths, &exts, no_ignore, exclude.as_ref(), jobs);
     if files.is_empty() {
         eprintln!("cccc: no matching files found");
         return 0;
@@ -494,6 +533,41 @@ fn run_on_current_thread() -> i32 {
     i32::from(fail)
 }
 
+/// Read the paths piped in on stdin, split on newline (or NUL with `stdin0`).
+///
+/// Blank entries are dropped by the caller, so trailing separators are
+/// harmless. A read error — an invalid UTF-8 byte sequence, most likely — is
+/// reported rather than silently truncating the batch.
+fn read_stdin_paths(null_separated: bool) -> Result<Vec<PathBuf>, String> {
+    // Reading a terminal would block with no prompt, which reads as a hang.
+    if std::io::stdin().is_terminal() {
+        return Err(TERMINAL_STDIN.to_string());
+    }
+    let mut buf = String::new();
+    std::io::stdin()
+        .read_to_string(&mut buf)
+        .map_err(|e| format!("cannot read paths from stdin: {e}"))?;
+    Ok(split_paths(&buf, null_separated))
+}
+
+/// The refusal shown when stdin is a terminal, where a read would block with no
+/// prompt and look like a hang.
+const TERMINAL_STDIN: &str =
+    "stdin is a terminal; pipe the paths into cccc instead (e.g. `git ls-files | cccc --stdin`)";
+
+/// Split piped text into paths, on NUL when `null_separated` and on newline
+/// otherwise.
+///
+/// A CRLF-producing pipe leaves a `\r` on every entry, which would make every
+/// path fail the existence check. A name that genuinely ends in `\r` is
+/// pathological, and `--stdin0` covers it.
+fn split_paths(text: &str, null_separated: bool) -> Vec<PathBuf> {
+    let sep = if null_separated { '\0' } else { '\n' };
+    text.split(sep)
+        .map(|p| PathBuf::from(p.strip_suffix('\r').unwrap_or(p)))
+        .collect()
+}
+
 /// Resolved extension settings: per-language overrides keyed by canonical
 /// language name, plus the global cross-language scan filter.
 type ExtSettings = (BTreeMap<String, Vec<String>>, Vec<String>);
@@ -615,4 +689,48 @@ fn filter_tree(
             (keep(&f) || !f.children.is_empty()).then_some(f)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_paths_splits_on_newline_and_ignores_cr() {
+        let got = split_paths("a.ts\nb.ts\r\nc.ts", false);
+        assert_eq!(
+            got,
+            vec![
+                PathBuf::from("a.ts"),
+                PathBuf::from("b.ts"),
+                PathBuf::from("c.ts")
+            ]
+        );
+    }
+
+    #[test]
+    fn split_paths_keeps_a_trailing_separator_as_an_empty_entry() {
+        // `git ls-files` ends with a newline; the caller drops the trailing
+        // blank. In NUL mode that newline is an ordinary character in the name.
+        assert_eq!(split_paths("a.ts\n", true), vec![PathBuf::from("a.ts\n")]);
+        assert_eq!(
+            split_paths("a.ts\n", false),
+            vec![PathBuf::from("a.ts"), PathBuf::from("")]
+        );
+    }
+
+    #[test]
+    fn split_paths_on_nul_keeps_newlines_and_cr_inside_names() {
+        // NUL separation is what makes a name containing a newline analyzable,
+        // and it must not strip a `\r` that is part of the name.
+        let got = split_paths("odd\nname.ts\0plain\rname.ts\0", true);
+        assert_eq!(
+            got,
+            vec![
+                PathBuf::from("odd\nname.ts"),
+                PathBuf::from("plain\rname.ts"),
+                PathBuf::from(""),
+            ]
+        );
+    }
 }
