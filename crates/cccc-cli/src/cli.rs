@@ -15,8 +15,21 @@ use crate::config::Format;
 #[command(about)]
 pub struct Cli {
     /// Files or directories to analyze.
-    #[arg(required_unless_present = "print_cache_file")]
+    #[arg(
+        required_unless_present_any = ["print_cache_file", "stdin", "stdin0"]
+    )]
     pub paths: Vec<PathBuf>,
+
+    /// Read the paths to analyze from stdin, one per line, in addition to any
+    /// given as arguments. Lets a batch of any size reach one report — e.g.
+    /// `git ls-files -z | cccc --stdin0`.
+    #[arg(long)]
+    pub stdin: bool,
+
+    /// Split stdin's paths on NUL instead of newline, for file names that
+    /// contain a newline. Matches `git ls-files -z` and implies `--stdin`.
+    #[arg(long)]
+    pub stdin0: bool,
 
     /// Restrict analysis to these languages (comma-separated; e.g.
     /// `es,go`). Accepts canonical names and aliases (e.g. `rust`/`rs`,
