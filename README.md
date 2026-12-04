@@ -189,6 +189,37 @@ or an artifact store; `--pretty` prints the same document indented.
 `--format simple` one `path:line:` line per function (see [Simple output and
 `--violations`](#simple-output-and---violations)).
 
+### Reading paths from stdin
+
+Pass `--stdin` to read the *files to analyze* from stdin, one per line:
+
+```sh
+git ls-files | cccc --stdin
+```
+
+The piped paths are appended to any given as arguments and analyzed into one
+report, so the batch is bounded by what you can list rather than by the OS
+argument-list limit. They are ordinary inputs: walked like arguments, subject to
+`.gitignore`/`--exclude`/`--ext`, and cached like arguments. Trailing blank lines
+(as `git ls-files` produces) are ignored, and a piped path that does not exist is
+an error, just as an argument would be.
+
+Use `--stdin0` when file names may contain newlines, matching `git ls-files -z`:
+
+```sh
+git ls-files -z | cccc --stdin0
+```
+
+Reviewing just what a branch changed is the same shape (`--name-only` is
+newline-separated; add `-z` with `--stdin0` for newline-safe names):
+
+```sh
+git diff origin/main...HEAD --diff-filter=d --name-only | cccc --stdin
+```
+
+`--stdin` may be combined with paths given as arguments. It cannot be used with
+an interactive terminal — there would be nothing to read and no prompt.
+
 ### Options
 
 | Flag | Description |
@@ -212,6 +243,8 @@ or an artifact store; `--pretty` prints the same document indented.
 | `--cache-file PATH` | Where to keep the results cache (implies `--cache`). Default: `.cccc.cache` next to the config file, or in the current directory |
 | `--no-cache` | Do not use the results cache, even if the config file enables it |
 | `--print-cache-file` | Print the resolved cache path (nothing when disabled) and exit; for tooling |
+| `--stdin` | Read the files to analyze from stdin, one per line, in addition to any paths given |
+| `--stdin0` | Like `--stdin` but NUL-separated, matching `git ls-files -z` |
 | `--pretty` | Pretty-print the JSON output (default is compact, one line) |
 | `-j, --jobs N` | Number of files to analyze in parallel (default: logical CPU count) |
 
