@@ -3,3 +3,6 @@
 
 # Coverage reports produced by cargo-llvm-cov / consumed by octocov.
 /coverage.lcov
+
+# x86_64 release artifacts written by `mise run docker:release`.
+/dist

@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+#MISE description="Test cccc-cli without Kotlin (as crates.io ships it)"
+set -euo pipefail
+
+unset CARGO_BUILD_TARGET
+exec cargo test -p cccc-cli --no-default-features

@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+#MISE description="The fast CI gates: fmt:check, clippy, test"
+#MISE depends=["fmt:check", "clippy", "test"]
+set -euo pipefail

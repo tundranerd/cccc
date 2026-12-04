@@ -1,0 +1,5 @@
+# The image holds no sources: compose.yaml bind-mounts the checkout at runtime
+# and the Dockerfile installs only the toolchain. Keep the build context to the
+# Dockerfile so `docker build` does not ship target/, .git, or a 250 MiB tree.
+*
+!Dockerfile

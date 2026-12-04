@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+#MISE description="Clippy, warnings denied"
+#MISE alias="lint"
+set -euo pipefail
+
+unset CARGO_BUILD_TARGET
+exec cargo clippy --workspace --all-targets --all-features -- -D warnings

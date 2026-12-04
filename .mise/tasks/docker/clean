@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+#MISE description="Remove the containers and caches"
+set -euo pipefail
+
+exec docker compose down --volumes --remove-orphans

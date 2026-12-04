@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+#MISE description="Run the workspace tests"
+set -euo pipefail
+
+unset CARGO_BUILD_TARGET
+exec cargo test --workspace --all-targets --all-features

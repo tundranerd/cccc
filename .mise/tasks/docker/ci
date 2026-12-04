@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+#MISE description="fmt-check, clippy and test as x86_64"
+#MISE depends=["docker:fmt-check", "docker:clippy", "docker:test"]
+set -euo pipefail

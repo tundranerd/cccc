@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+#MISE description="Build the host (arm64) release binary"
+set -euo pipefail
+
+unset CARGO_BUILD_TARGET
+exec cargo build --release --bin cccc

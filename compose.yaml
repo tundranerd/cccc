@@ -1,0 +1,60 @@
+# x86_64 development containers; see Dockerfile.
+#
+# Host builds are arm64 (`mise run build`). Everything here is linux/amd64, so
+# the work done in these containers is x86_64:
+#
+#   release  cargo build for x86_64-unknown-linux-musl, copied to
+#            ./dist/x86_64-unknown-linux-musl/{cccc,cccc.sha256}. Musl links
+#            statically, so the artifact runs on any Linux distro.
+#   test     the workspace test suite
+#
+# The checkout is bind-mounted at /app, build output goes to ./target/docker on
+# the host, and only the crate download caches are named volumes.
+
+x-cccc: &cccc
+  image: cccc-dev:local
+  platform: linux/amd64
+  build:
+    context: .
+    platforms: [linux/amd64]
+  working_dir: /app
+  init: true
+  volumes:
+    - .:/app
+    - ./dist:/dist
+    - ./target/docker:/build/target
+    - cccc-cargo-registry:/usr/local/cargo/registry
+    - cccc-cargo-git:/usr/local/cargo/git
+
+services:
+  release:
+    <<: *cccc
+    environment:
+      # Grammar crates compile C; point cc at musl's wrapper for this target.
+      CC_x86_64_unknown_linux_musl: musl-gcc
+      CFLAGS_x86_64_unknown_linux_musl: "-O2"
+      TARGET: x86_64-unknown-linux-musl
+    command:
+      - sh
+      - -euc
+      - |
+        cargo build --release --locked --target "$$TARGET" --bin cccc
+        out="/dist/$$TARGET"
+        mkdir -p "$$out"
+        install -m 0755 "/build/target/$$TARGET/release/cccc" "$$out/cccc"
+        (cd "$$out" && sha256sum cccc > cccc.sha256)
+        chown -R "$${HOST_UID:-0}:$${HOST_GID:-0}" /dist 2>/dev/null || true
+        "$$out/cccc" --version
+
+  test:
+    <<: *cccc
+    # The container runs as root; these keep the permission and git-discovery
+    # behavior the tests assert, matching a normal CI runner.
+    environment:
+      GIT_CEILING_DIRECTORIES: /app
+    cap_drop: [DAC_OVERRIDE, DAC_READ_SEARCH, FOWNER]
+    command: ["cargo", "test", "--workspace", "--all-targets", "--all-features"]
+
+volumes:
+  cccc-cargo-registry:
+  cccc-cargo-git:

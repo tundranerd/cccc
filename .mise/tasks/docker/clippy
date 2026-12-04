@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+#MISE description="Clippy as x86_64"
+set -euo pipefail
+
+exec docker compose run --rm --build test cargo clippy --workspace --all-targets --all-features -- -D warnings

@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+#MISE description="Run the tests as x86_64"
+set -euo pipefail
+
+exec docker compose run --rm --build test

@@ -1,0 +1,6 @@
+# mise: Rust comes from rust-toolchain.toml via the setting below; tasks live
+# one script per task under .mise/tasks/ (`mise run build` runs
+# .mise/tasks/build/_default). Host tasks build arm64; docker tasks are x86_64.
+
+[settings]
+idiomatic_version_file_enable_tools = ["rust"]

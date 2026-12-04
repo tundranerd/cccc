@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+#MISE description="Build the x86_64 image"
+set -euo pipefail
+
+exec docker compose build

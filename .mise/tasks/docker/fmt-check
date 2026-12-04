@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+#MISE description="Check formatting as x86_64"
+set -euo pipefail
+
+exec docker compose run --rm --build test cargo fmt --all -- --check
