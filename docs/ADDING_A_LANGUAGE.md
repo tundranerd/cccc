@@ -210,6 +210,13 @@ config-file handling, `.gitignore`-aware file discovery, parallel analysis,
 summary / ranking, JSON / table / simple rendering, and the exit-code convention
 (`0` ok / `1` threshold exceeded / `2` cannot proceed).
 
+Source annotations (`cccc:max-cognitive=N`, `cccc:exclude`, …) also come for
+free: `cccc_core::guard::analyze` scans for them and applies them around your
+`to_ir`, so an adapter needs no extra code. They are only recognized for
+extensions listed in `cccc_core::annotations::style_for_path` — add your
+language's extension there with its comment syntax, or its files' annotations are
+silently ignored.
+
 > Extensions must be **disjoint** across languages, since dispatch is by
 > extension. If two languages would claim the same extension, the one registered
 > first in `LANGUAGES` wins.

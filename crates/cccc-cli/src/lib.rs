@@ -28,6 +28,7 @@ mod cache;
 mod cli;
 pub mod config;
 pub mod lang;
+mod limits;
 mod output;
 mod walk;
 
@@ -168,6 +169,16 @@ fn run_on_current_thread() -> i32 {
 
     let max_cognitive = cli.max_cognitive.or(config.max_cognitive);
     let max_cyclomatic = cli.max_cyclomatic.or(config.max_cyclomatic);
+    // Per-file ceilings from `[[overrides]]`. Compiled up front so a malformed
+    // rule fails loudly (exit 2) instead of silently gating at the global
+    // value. `--no-config` dropped them with the rest of the file, above.
+    let overrides = match limits::Overrides::build(&config) {
+        Ok(rules) => rules,
+        Err(e) => {
+            eprintln!("cccc: {e}");
+            return 2;
+        }
+    };
     let min = cli.min.or(config.min);
     let violations = if was_set("violations") {
         cli.violations
@@ -398,14 +409,35 @@ fn run_on_current_thread() -> i32 {
     }
 
     let mut reports: Vec<FileReport> = entries.into_iter().map(|(r, _)| r).collect();
+
+    // `cccc:exclude-file` files are kept out of the report and the summary
+    // entirely — they were only read so the annotation could be seen. Their
+    // directive warnings still surface, so a typo next to an exemption is not
+    // swallowed.
+    for r in reports.iter().filter(|r| r.excluded) {
+        for w in &r.warnings {
+            output::warn(&format!("cccc: {}: {w}", r.path));
+        }
+    }
+    reports.retain(|r| !r.excluded);
+    // Annotation problems are warnings, not failures: the parse was fine and
+    // the file is still measured.
+    for r in &reports {
+        for w in &r.warnings {
+            output::warn(&format!("cccc: {}: {w}", r.path));
+        }
+    }
+
     reports.sort_by(|a, b| a.path.cmp(&b.path));
 
     // Determine exit status before any `--min` filtering, so display options do
-    // not change pass/fail behaviour.
-    let fail = (max_cognitive.is_some() || max_cyclomatic.is_some())
-        && reports
-            .iter()
-            .any(|r| exceeds(&r.functions, max_cognitive, max_cyclomatic));
+    // not change pass/fail behaviour. Each function is judged against its own
+    // ceiling, resolved most-specific-first: an inline `cccc:max-*` annotation,
+    // then an `[[overrides]]` rule for its file, then the global ceiling.
+    let fail = reports.iter().any(|r| {
+        let file_limits = overrides.as_ref().and_then(|o| o.get(Path::new(&r.path)));
+        exceeds(&r.functions, file_limits, max_cognitive, max_cyclomatic)
+    });
 
     // Compute the summary over the full population, before `--min`/`--top` change
     // what is displayed, so the distribution always reflects all code.
@@ -442,17 +474,22 @@ fn run_on_current_thread() -> i32 {
     }
 
     // Which functions are reported in their own right. `--violations` and
-    // `--min` are mutually exclusive (checked above).
-    let selected = |f: &FunctionReport| {
+    // `--min` are mutually exclusive (checked above). A violation is judged at
+    // the function's own ceiling, so `--violations` marks exactly what the gate
+    // fails on.
+    let file_limits = |path: &str| overrides.as_ref().and_then(|o| o.get(Path::new(path)));
+    let selected = |limits: Option<cccc_core::annotations::Limits>, f: &FunctionReport| {
         if violations {
-            over_limit(f, max_cognitive, max_cyclomatic)
+            let (cog, cyc) = resolve_limits(f, limits, (max_cognitive, max_cyclomatic));
+            over_limit(f, cog, cyc)
         } else {
             min.is_none_or(|m| f.cognitive >= m || f.cyclomatic >= m)
         }
     };
     if violations || min.is_some() {
         for r in &mut reports {
-            r.functions = filter_tree(std::mem::take(&mut r.functions), &selected);
+            let fallback = file_limits(&r.path);
+            r.functions = filter_tree(std::mem::take(&mut r.functions), &|f| selected(fallback, f));
         }
     }
     // `--violations` asks for the offenders only, so a file without one is
@@ -468,8 +505,13 @@ fn run_on_current_thread() -> i32 {
     if format == Format::Simple {
         // The tree keeps the ancestors of selected functions for context; a
         // flat list has no use for them, so print the selected ones only.
-        let limits = violations.then_some((max_cognitive, max_cyclomatic));
-        let (fns, files) = output::print_simple(&reports, &selected, limits);
+        let (fns, files) = output::print_simple(
+            &reports,
+            &selected,
+            violations,
+            &file_limits,
+            (max_cognitive, max_cyclomatic),
+        );
         if violations && fns > 0 {
             eprintln!(
                 "cccc: {fns} function{} over the limits in {files} file{}",
@@ -592,10 +634,31 @@ fn check_cached<'a>(
     }
 }
 
-/// True if any function (at any depth) exceeds either threshold.
-fn exceeds(fns: &[FunctionReport], max_cog: Option<u32>, max_cyc: Option<u32>) -> bool {
-    fns.iter()
-        .any(|f| over_limit(f, max_cog, max_cyc) || exceeds(&f.children, max_cog, max_cyc))
+/// The ceilings that apply to `f`: its own `cccc:max-*` annotation, over the
+/// file's `[[overrides]]` rule, over the resolved global ceiling.
+fn resolve_limits(
+    f: &FunctionReport,
+    file_limits: Option<cccc_core::annotations::Limits>,
+    global: (Option<u32>, Option<u32>),
+) -> (Option<u32>, Option<u32>) {
+    let base = file_limits.unwrap_or_default().overlaid(f.limits);
+    (
+        base.max_cognitive.or(global.0),
+        base.max_cyclomatic.or(global.1),
+    )
+}
+
+/// True if any function (at any depth) exceeds its own ceiling.
+fn exceeds(
+    fns: &[FunctionReport],
+    file_limits: Option<cccc_core::annotations::Limits>,
+    max_cog: Option<u32>,
+    max_cyc: Option<u32>,
+) -> bool {
+    fns.iter().any(|f| {
+        let (cog, cyc) = resolve_limits(f, file_limits, (max_cog, max_cyc));
+        over_limit(f, cog, cyc) || exceeds(&f.children, file_limits, max_cog, max_cyc)
+    })
 }
 
 /// True if `f` itself (not counting its children) exceeds either threshold.
