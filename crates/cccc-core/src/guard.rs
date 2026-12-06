@@ -22,6 +22,7 @@
 
 use std::path::Path;
 
+use crate::annotations;
 use crate::engine;
 use crate::ir::Node;
 use crate::report::{FileReport, FunctionReport};
@@ -39,6 +40,12 @@ pub const STACK_SIZE: usize = 256 << 20;
 /// `analyze_source` does — but refusing over-deep input and running on a stack
 /// big enough for anything that passes. Callers that use `to_ir` directly get
 /// neither protection.
+///
+/// This is also where source annotations ([`crate::annotations`]) are applied,
+/// so every adapter gets them for free: `cccc:exclude-file` skips the file
+/// outright, `cccc:exclude` strips the named functions from the IR *before* the
+/// engine scores it (the file total must not keep counting them), and the
+/// `max-*` ceilings are attached to the resulting report.
 pub fn analyze(
     path: &Path,
     source: &str,
@@ -48,9 +55,22 @@ pub fn analyze(
     if let Some(line) = too_deep_at(source) {
         return refused(&label, &format!("line {line}: "));
     }
+    let mut directives = annotations::scan(source, annotations::style_for_path(path));
+    if directives.exclude_file {
+        let mut warnings = std::mem::take(&mut directives.warnings);
+        if directives.has_other_directives() {
+            warnings.push("`cccc:exclude-file` makes the file's other directives moot".to_string());
+        }
+        return annotations::excluded_report(&label, warnings);
+    }
     stacker::maybe_grow(STACK_SIZE, STACK_SIZE, || {
-        let (nodes, parse_errors) = to_ir(path, source);
-        let report = engine::analyze(&label, &nodes, parse_errors);
+        let (mut nodes, parse_errors) = to_ir(path, source);
+        let targets = directives.resolve(&nodes);
+        annotations::strip_excluded(&mut nodes, &targets.excluded);
+        let mut report = engine::analyze(&label, &nodes, parse_errors);
+        annotations::apply_limits(&mut report.functions, &targets.limits);
+        report.warnings.extend(directives.warnings);
+        report.warnings.extend(targets.warnings);
         if function_depth(&report.functions) > MAX_NESTING_DEPTH {
             // Dropped here, on the large stack, like the IR above.
             return refused(&label, "functions ");
@@ -153,6 +173,7 @@ mod tests {
             line: 1,
             cognitive: 0,
             cyclomatic: 1,
+            limits: Default::default(),
             children: Vec::new(),
         };
         for _ in 1..depth {

@@ -250,6 +250,33 @@ es = ["ts", "tsx"]      # analyze only .ts/.tsx as ECMAScript (not .js, .mjs, �
 go = ["go", "tmpl"]     # also route a custom .tmpl extension to the Go front-end
 ```
 
+A project-wide ceiling is often wrong for a few files whose complexity is
+deliberate (a dispatch table, a generated parser, a conformance oracle). State
+those per file with `[[overrides]]` instead of excluding them from the gated run:
+
+```toml
+max-cognitive  = 5
+max-cyclomatic = 5
+
+[[overrides]]
+paths          = ["crates/conformance/src/drift.rs"]
+max-cognitive  = 8
+max-cyclomatic = 8
+
+# Globs work, and each metric merges independently: this raises only the
+# cyclomatic ceiling for the file, leaving cognitive at the global 5.
+[[overrides]]
+paths          = ["src/router.rs"]
+max-cyclomatic = 12
+```
+
+Paths and globs are matched the way `--exclude` patterns are, but anchored to the
+**config file's directory**, so a project-relative rule works from any working
+directory. The first matching rule wins. A per-file ceiling is authoritative for
+its files — it beats even `--max-cognitive`/`--max-cyclomatic` given on the
+command line — and `--no-config` drops it with the rest of the file. An empty
+`paths`, a rule with no ceiling, or an invalid glob is an error (exit code 2).
+
 The config-file `ext` is a **per-language table**: it both narrows/extends which
 extensions a language claims and determines how a custom extension is routed.
 The same per-language form is available on the command line as
@@ -273,6 +300,41 @@ use `**` to span directories. Brace alternation is supported, e.g.
 `**/*.{test,spec}.ts`. Excluded files are dropped whether found by walking a
 directory or named explicitly on the command line. An invalid pattern is an error
 (exit code 2). This is independent of `--no-ignore` and `.gitignore` handling.
+
+### Source annotations
+
+Ceilings can also be stated where the code is, in a comment that is the **whole**
+comment body (so prose mentioning a directive never takes effect):
+
+```rust
+/// cccc:max-cognitive=15, max-cyclomatic=10
+fn reconcile(ledger: &Ledger) -> Outcome { … }
+
+// cccc:exclude
+fn legacy_import(path: &Path) -> Outcome { … }
+```
+
+| Directive | Effect |
+|-----------|--------|
+| `cccc:max-cognitive=N` | This function's cognitive ceiling; nested functions keep their own |
+| `cccc:max-cyclomatic=N` | This function's cyclomatic ceiling |
+| `cccc:exclude` | Drop this function and everything nested in it from the report *and* the file total |
+| `cccc:exclude-file` | Skip the whole file |
+
+Directives combine with commas (`cccc:max-cognitive=15, max-cyclomatic=10`). The
+comment marker is the language's own: `//` (and `/* */`) for the C family, `///`
+in Rust, `#` for Python/Ruby/shell/Perl, `;` for the Lisp family, `'` for VB.NET.
+
+A directive applies to the **next function** that starts after it, skipping
+decorators, attributes and intervening comments. Precedence for a ceiling is
+most-specific-first: inline `cccc:max-*`, then an `[[overrides]]` rule for the
+file, then the global `max-cognitive`/`max-cyclomatic`. `cccc:exclude` removes the
+code before scoring, so the file total no longer counts it. A directive with no
+following function, an unrecognized directive, and a ceiling that `cccc:exclude`
+makes moot each produce a warning on stderr without failing the run.
+
+Annotations survive the results cache: a warm run reaches the same verdict without
+re-reading the file's comments.
 
 ### Results cache
 

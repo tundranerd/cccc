@@ -3,6 +3,8 @@
 
 use serde::Serialize;
 
+use crate::annotations::Limits;
+
 /// Complexity metrics for a single function-like unit (function, method, arrow, accessor).
 ///
 /// Each unit is measured independently: nesting resets to 0 at the function
@@ -17,6 +19,10 @@ pub struct FunctionReport {
     pub line: u32,
     pub cognitive: u32,
     pub cyclomatic: u32,
+    /// Ceilings this unit was granted by an annotation or a config override.
+    /// Absent for every unit without one, so the common case adds no bytes.
+    #[serde(default, skip_serializing_if = "Limits::is_empty")]
+    pub limits: Limits,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<FunctionReport>,
 }
@@ -31,6 +37,15 @@ pub struct FileReport {
     pub functions: Vec<FunctionReport>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub parse_errors: Vec<String>,
+    /// Non-fatal problems with the file's `cccc:` directives (an unrecognized
+    /// directive, one naming no function). Reported on stderr, not as parse
+    /// errors: the parse was fine, the annotation was not.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+    /// Set by `cccc:exclude-file`. The file is measured as nothing and the CLI
+    /// drops it from the run before reporting.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub excluded: bool,
 }
 
 /// Distribution of one metric over the population of all functions.
@@ -241,6 +256,8 @@ mod tests {
             cyclomatic: 0,
             functions: Vec::new(),
             parse_errors: errors,
+            warnings: Vec::new(),
+            excluded: false,
         };
         let reports = vec![
             file("clean", Vec::new()),

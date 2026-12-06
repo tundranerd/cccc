@@ -183,6 +183,7 @@ impl Engine {
             line: frame.line,
             cognitive: frame.cognitive,
             cyclomatic: frame.cyclomatic,
+            limits: Default::default(),
             children: frame.children,
         };
         self.top().children.push(report);
@@ -277,6 +278,8 @@ pub fn analyze(path: &str, nodes: &[Node], parse_errors: Vec<String>) -> FileRep
         cyclomatic,
         functions,
         parse_errors,
+        warnings: Vec::new(),
+        excluded: false,
     }
 }
 

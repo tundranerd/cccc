@@ -1469,3 +1469,237 @@ fn format_json_flag_overrides_config_table() {
     serde_json::from_str::<serde_json::Value>(&stdout_of(&out)).expect("valid JSON");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ----- [[overrides]] and cccc: annotations -----------------------------------
+
+/// A project with a deliberately-complex `drift.ts` (the gate offender) beside
+/// a small `fine.ts`. `drift.ts` scores cognitive 6 / cyclomatic 4.
+fn gate_project(name: &str, toml: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("nested")).unwrap();
+    std::fs::write(
+        dir.join("nested/drift.ts"),
+        "function drift(max) {\n  for (let i = 2; i <= max; ++i) {\n    for (let j = 2; j < i; ++j) {\n      if (i % j === 0) { return i; }\n    }\n  }\n  return 0;\n}\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("fine.ts"), "function fine() {\n  return 1;\n}\n").unwrap();
+    std::fs::write(dir.join("cccc.toml"), toml).unwrap();
+    dir
+}
+
+fn run_here(dir: &std::path::Path, args: &[&str]) -> assert_cmd::assert::Assert {
+    Command::cargo_bin("cccc")
+        .unwrap()
+        .current_dir(dir)
+        .args(args)
+        .assert()
+}
+
+#[test]
+fn global_ceiling_fails_until_an_override_raises_it() {
+    let dir = gate_project("cccc_ovr_basic", "max-cognitive = 5\n");
+    run_here(&dir, &["."]).failure().code(1);
+
+    let dir = gate_project(
+        "cccc_ovr_raises",
+        "max-cognitive = 5\n\n[[overrides]]\npaths = [\"nested/drift.ts\"]\nmax-cognitive = 8\n",
+    );
+    run_here(&dir, &["."]).success();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn override_anchors_to_the_config_dir_from_a_subdirectory() {
+    // Run from `nested/`, where the report path is just `drift.ts`; the rule is
+    // written relative to the config file's directory and must still match.
+    let dir = gate_project(
+        "cccc_ovr_anchor",
+        "max-cognitive = 5\n\n[[overrides]]\npaths = [\"nested/drift.ts\"]\nmax-cognitive = 8\n",
+    );
+    run_here(&dir.join("nested"), &["."]).success();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn override_beats_a_stricter_cli_flag() {
+    let dir = gate_project(
+        "cccc_ovr_beats_cli",
+        "[[overrides]]\npaths = [\"nested/drift.ts\"]\nmax-cognitive = 8\n",
+    );
+    // The per-file ceiling is authoritative for its file, not merged with the
+    // ad-hoc CLI value.
+    run_here(&dir, &["--max-cognitive", "1", "nested/drift.ts"]).success();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn no_config_drops_the_override() {
+    let dir = gate_project(
+        "cccc_ovr_no_config",
+        "[[overrides]]\npaths = [\"nested/drift.ts\"]\nmax-cognitive = 8\n",
+    );
+    run_here(&dir, &["--no-config", "--max-cognitive", "5", "."])
+        .failure()
+        .code(1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn malformed_override_is_an_error() {
+    let dir = gate_project(
+        "cccc_ovr_invalid",
+        "[[overrides]]\npaths = []\nmax-cognitive = 8\n",
+    );
+    run_here(&dir, &["."])
+        .failure()
+        .code(2)
+        .stderr(predicates::str::contains("paths"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn annotation_ceiling_applies_to_the_next_function() {
+    let dir = std::env::temp_dir().join("cccc_ann_ceiling");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("a.ts"),
+        "// cccc:max-cognitive=8\nfunction drift(max) {\n  for (let i = 2; i <= max; ++i) {\n    for (let j = 2; j < i; ++j) {\n      if (i % j === 0) { return i; }\n    }\n  }\n  return 0;\n}\n",
+    )
+    .unwrap();
+    run_here(&dir, &["--no-config", "--max-cognitive", "5", "."]).success();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn annotation_ceiling_is_honored_from_the_cache() {
+    let dir = std::env::temp_dir().join("cccc_ann_cache");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("a.ts"),
+        "// cccc:max-cognitive=8\nfunction drift(max) {\n  for (let i = 2; i <= max; ++i) {\n    for (let j = 2; j < i; ++j) {\n      if (i % j === 0) { return i; }\n    }\n  }\n  return 0;\n}\n",
+    )
+    .unwrap();
+    // Cold run fills the cache; the warm run must reach the same verdict from
+    // the mirrored limits rather than re-reading comments.
+    run_here(
+        &dir,
+        &["--no-config", "--cache", "--max-cognitive", "5", "."],
+    )
+    .success();
+    run_here(
+        &dir,
+        &["--no-config", "--cache", "--max-cognitive", "5", "."],
+    )
+    .success();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn exclude_removes_the_function_and_its_score() {
+    let dir = std::env::temp_dir().join("cccc_ann_exclude");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("a.ts"),
+        "// cccc:exclude\nfunction drift(max) {\n  for (let i = 2; i <= max; ++i) {\n    for (let j = 2; j < i; ++j) {\n      if (i % j === 0) { return i; }\n    }\n  }\n  return 0;\n}\nfunction fine() {\n  return 1;\n}\n",
+    )
+    .unwrap();
+    let out = run_here(&dir, &["--no-config", "--max-cognitive", "5", "."]).success();
+    let v: serde_json::Value = serde_json::from_str(&stdout_of(&out)).unwrap();
+    let funcs = v["files"][0]["functions"].as_array().unwrap();
+    assert_eq!(funcs.len(), 1, "drift is gone");
+    assert_eq!(funcs[0]["name"], "fine");
+    // The file total must no longer count the excluded function.
+    assert_eq!(v["files"][0]["cognitive"], 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn exclude_file_drops_the_file_from_the_report() {
+    let dir = std::env::temp_dir().join("cccc_ann_exclude_file");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("a.ts"),
+        "// cccc:exclude-file\nfunction drift(max) {\n  for (let i = 2; i <= max; ++i) {\n    for (let j = 2; j < i; ++j) {\n      if (i % j === 0) { return i; }\n    }\n  }\n  return 0;\n}\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("b.ts"), "function fine() { return 1; }\n").unwrap();
+    let out = run_here(&dir, &["--no-config", "--max-cognitive", "5", "."]).success();
+    let v: serde_json::Value = serde_json::from_str(&stdout_of(&out)).unwrap();
+    let files = v["files"].as_array().unwrap();
+    assert_eq!(files.len(), 1);
+    assert!(files[0]["path"].as_str().unwrap().ends_with("b.ts"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn annotation_wins_over_a_file_override() {
+    // The file override allows 8; the function's own annotation says 5, so the
+    // function is gated at the more specific value.
+    let dir = std::env::temp_dir().join("cccc_ann_beats_override");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("a.ts"),
+        "// cccc:max-cognitive=5\nfunction drift(max) {\n  for (let i = 2; i <= max; ++i) {\n    for (let j = 2; j < i; ++j) {\n      if (i % j === 0) { return i; }\n    }\n  }\n  return 0;\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("cccc.toml"),
+        "[[overrides]]\npaths = [\"a.ts\"]\nmax-cognitive = 8\n",
+    )
+    .unwrap();
+    run_here(&dir, &["."]).failure().code(1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn violations_marks_the_annotated_ceiling() {
+    let dir = std::env::temp_dir().join("cccc_ann_violations");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("a.ts"),
+        "// cccc:max-cognitive=8, max-cyclomatic=4\nfunction drift(max) {\n  for (let i = 2; i <= max; ++i) {\n    for (let j = 2; j < i; ++j) {\n      if (i % j === 0) { return i; }\n    }\n  }\n  return 0;\n}\n",
+    )
+    .unwrap();
+    let out = run_here(
+        &dir,
+        &[
+            "--no-config",
+            "--format",
+            "simple",
+            "--violations",
+            "--max-cognitive",
+            "5",
+            "--max-cyclomatic",
+            "10",
+            ".",
+        ],
+    )
+    .success();
+    // cognitive 6 > 5, but the annotation raised it to 8: no violation. The
+    // cyclomatic 4 is under both ceilings.
+    assert_eq!(stdout_of(&out), "");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn unrecognized_directive_warns_without_failing() {
+    let dir = std::env::temp_dir().join("cccc_ann_unknown");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("a.ts"),
+        "// cccc:bogus\nfunction fine() { return 1; }\n",
+    )
+    .unwrap();
+    run_here(&dir, &["--no-config", "."])
+        .success()
+        .stderr(predicates::str::contains("bogus"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

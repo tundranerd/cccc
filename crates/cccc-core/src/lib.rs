@@ -22,6 +22,7 @@
 //! assert_eq!(report.functions[0].cyclomatic, 2);
 //! ```
 
+pub mod annotations;
 pub mod engine;
 pub mod guard;
 pub mod ir;
