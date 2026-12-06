@@ -53,10 +53,16 @@
 
 use std::path::Path;
 
+use cccc_core::annotations::CommentStyle;
 use cccc_core::guard;
 use cccc_core::ir::{LogicalOp, Node, SwitchCase};
 use cccc_core::report::FileReport;
 use tree_sitter::Node as TsNode;
+
+/// This language's comment forms, where a `cccc:` directive may appear.
+///
+/// `#` to end of line.
+const STYLE: CommentStyle = CommentStyle::HASH;
 
 /// File extensions analyzed by default (when `--ext` is not given). `.pyi` is
 /// a typing stub, parsed by the same grammar.
@@ -65,8 +71,8 @@ pub const DEFAULT_EXTS: &[&str] = &["py", "pyi"];
 /// Parse `source` and produce its [`FileReport`], scoring via the core engine.
 /// This is the convenience entry point used by the CLI; for the raw IR (e.g. to
 /// feed a different consumer) use [`to_ir`].
-pub fn analyze_source(path: &Path, source: &str) -> FileReport {
-    guard::analyze(path, source, to_ir)
+pub fn analyze_source(params: &mut guard::AnalysisParams<'_>) -> FileReport {
+    guard::analyze(params.with_ir(to_ir).with_style(&STYLE))
 }
 
 /// Parse `source` and lower it to the complexity IR, returning the module-level
@@ -530,7 +536,7 @@ mod tests {
     use cccc_core::report::FunctionReport;
 
     fn analyze(src: &str) -> FileReport {
-        analyze_source(Path::new("test.py"), src)
+        analyze_source(guard::AnalysisParams::new(Path::new("test.py"), src).with_ir(to_ir))
     }
 
     fn find<'a>(fns: &'a [FunctionReport], name: &str) -> Option<&'a FunctionReport> {

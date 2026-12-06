@@ -10,6 +10,12 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::AnalyzeFn;
 
+/// A language's lowering step as a plain `fn` pointer: source in, module-level IR
+/// plus any parser-error strings out. The registry needs it separately from
+/// [`AnalyzeFn`] so the CLI can build the [`cccc_core::guard::AnalysisParams`]
+/// that `analyze` requires.
+pub type ToIrFn = fn(&std::path::Path, &str) -> (Vec<cccc_core::ir::Node>, Vec<String>);
+
 /// One supported language: how to name it on the command line, which file
 /// extensions it claims, and how to analyze a file of that language.
 pub struct Language {
@@ -21,6 +27,9 @@ pub struct Language {
     pub exts: &'static [&'static str],
     /// Lower+score a single file of this language.
     pub analyze: AnalyzeFn,
+    /// The same language's lowering step, so the CLI can build the
+    /// [`cccc_core::guard::AnalysisParams`] that `analyze` requires.
+    pub to_ir: ToIrFn,
 }
 
 impl Language {
@@ -39,54 +48,63 @@ pub const LANGUAGES: &[Language] = &[
         aliases: &["ecmascript", "javascript", "typescript", "js", "ts"],
         exts: cccc_es::DEFAULT_EXTS,
         analyze: cccc_es::analyze_source,
+        to_ir: cccc_es::to_ir,
     },
     Language {
         name: "rust",
         aliases: &["rs"],
         exts: cccc_rs::DEFAULT_EXTS,
         analyze: cccc_rs::analyze_source,
+        to_ir: cccc_rs::to_ir,
     },
     Language {
         name: "go",
         aliases: &["golang"],
         exts: cccc_go::DEFAULT_EXTS,
         analyze: cccc_go::analyze_source,
+        to_ir: cccc_go::to_ir,
     },
     Language {
         name: "php",
         aliases: &[],
         exts: cccc_php::DEFAULT_EXTS,
         analyze: cccc_php::analyze_source,
+        to_ir: cccc_php::to_ir,
     },
     Language {
         name: "ruby",
         aliases: &["rb"],
         exts: cccc_rb::DEFAULT_EXTS,
         analyze: cccc_rb::analyze_source,
+        to_ir: cccc_rb::to_ir,
     },
     Language {
         name: "scheme",
         aliases: &["scm", "r7rs", "racket", "rkt"],
         exts: cccc_scheme::DEFAULT_EXTS,
         analyze: cccc_scheme::analyze_source,
+        to_ir: cccc_scheme::to_ir,
     },
     Language {
         name: "commonlisp",
         aliases: &["cl", "common-lisp", "lisp"],
         exts: cccc_lisp::commonlisp::DEFAULT_EXTS,
         analyze: cccc_lisp::commonlisp::analyze_source,
+        to_ir: cccc_lisp::commonlisp::to_ir,
     },
     Language {
         name: "emacslisp",
         aliases: &["elisp", "emacs-lisp", "el"],
         exts: cccc_lisp::emacslisp::DEFAULT_EXTS,
         analyze: cccc_lisp::emacslisp::analyze_source,
+        to_ir: cccc_lisp::emacslisp::to_ir,
     },
     Language {
         name: "clojure",
         aliases: &["clj", "cljs", "cljc"],
         exts: cccc_clojure::DEFAULT_EXTS,
         analyze: cccc_clojure::analyze_source,
+        to_ir: cccc_clojure::to_ir,
     },
     #[cfg(feature = "kotlin")]
     Language {
@@ -94,78 +112,91 @@ pub const LANGUAGES: &[Language] = &[
         aliases: &["kt"],
         exts: cccc_kt::DEFAULT_EXTS,
         analyze: cccc_kt::analyze_source,
+        to_ir: cccc_kt::to_ir,
     },
     Language {
         name: "python",
         aliases: &["py"],
         exts: cccc_py::DEFAULT_EXTS,
         analyze: cccc_py::analyze_source,
+        to_ir: cccc_py::to_ir,
     },
     Language {
         name: "zig",
         aliases: &[],
         exts: cccc_zig::DEFAULT_EXTS,
         analyze: cccc_zig::analyze_source,
+        to_ir: cccc_zig::to_ir,
     },
     Language {
         name: "c",
         aliases: &[],
         exts: cccc_c::DEFAULT_EXTS,
         analyze: cccc_c::analyze_source,
+        to_ir: cccc_c::to_ir,
     },
     Language {
         name: "cpp",
         aliases: &["c++", "cxx"],
         exts: cccc_cpp::DEFAULT_EXTS,
         analyze: cccc_cpp::analyze_source,
+        to_ir: cccc_cpp::to_ir,
     },
     Language {
         name: "perl",
         aliases: &["pl"],
         exts: cccc_pl::DEFAULT_EXTS,
         analyze: cccc_pl::analyze_source,
+        to_ir: cccc_pl::to_ir,
     },
     Language {
         name: "swift",
         aliases: &[],
         exts: cccc_swift::DEFAULT_EXTS,
         analyze: cccc_swift::analyze_source,
+        to_ir: cccc_swift::to_ir,
     },
     Language {
         name: "java",
         aliases: &[],
         exts: cccc_java::DEFAULT_EXTS,
         analyze: cccc_java::analyze_source,
+        to_ir: cccc_java::to_ir,
     },
     Language {
         name: "dart",
         aliases: &[],
         exts: cccc_dart::DEFAULT_EXTS,
         analyze: cccc_dart::analyze_source,
+        to_ir: cccc_dart::to_ir,
     },
     Language {
         name: "scala",
         aliases: &["sc"],
         exts: cccc_scala::DEFAULT_EXTS,
         analyze: cccc_scala::analyze_source,
+        to_ir: cccc_scala::to_ir,
     },
     Language {
         name: "csharp",
         aliases: &["cs", "c#"],
         exts: cccc_cs::DEFAULT_EXTS,
         analyze: cccc_cs::analyze_source,
+        to_ir: cccc_cs::to_ir,
     },
     Language {
         name: "vbnet",
         aliases: &["vb", "vb.net"],
         exts: cccc_vb::DEFAULT_EXTS,
         analyze: cccc_vb::analyze_source,
+        to_ir: cccc_vb::to_ir,
     },
     Language {
         name: "shell",
         aliases: &["sh", "bash", "bats"],
         exts: cccc_sh::DEFAULT_EXTS,
         analyze: cccc_sh::analyze_source,
+        to_ir: cccc_sh::to_ir,
     },
 ];
 

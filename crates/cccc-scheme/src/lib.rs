@@ -60,14 +60,8 @@ use cccc_lisp_kit::{
 pub const DEFAULT_EXTS: &[&str] = &["scm", "ss", "sld", "rkt", "rktl", "rktd"];
 
 /// Parse `source` and produce its [`FileReport`], scoring via the core engine.
-pub fn analyze_source(path: &Path, source: &str) -> FileReport {
-    cccc_lisp_kit::analyze(
-        &Options::scheme_superset(),
-        lower_list,
-        logical_op,
-        path,
-        source,
-    )
+pub fn analyze_source(params: &mut cccc_lisp_kit::AnalysisParams<'_>) -> FileReport {
+    cccc_lisp_kit::analyze(&Options::scheme_superset(), lower_list, logical_op, params)
 }
 
 /// Parse `source` and lower it to the complexity IR, returning the module-level
@@ -410,7 +404,9 @@ mod tests {
     use cccc_lisp_kit::FunctionReport;
 
     fn analyze(src: &str) -> FileReport {
-        analyze_source(Path::new("test.scm"), src)
+        analyze_source(
+            cccc_lisp_kit::AnalysisParams::new(Path::new("test.scm"), src).with_ir(to_ir),
+        )
     }
 
     fn find<'a>(fns: &'a [FunctionReport], name: &str) -> Option<&'a FunctionReport> {

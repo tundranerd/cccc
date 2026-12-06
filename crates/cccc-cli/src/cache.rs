@@ -275,6 +275,12 @@ struct CacheFun {
     line: u32,
     cognitive: u32,
     cyclomatic: u32,
+    /// Ceilings granted by an annotation; mirrored so a warm run keeps them
+    /// without re-scanning the file's comments. Stored as plain `Option`s: the
+    /// shared `Limits` type skips empty fields for JSON, which would shift the
+    /// rest of a bincode stream (see the module doc).
+    limits_cognitive: Option<u32>,
+    limits_cyclomatic: Option<u32>,
     children: Vec<CacheFun>,
 }
 
@@ -286,6 +292,8 @@ struct CacheReport {
     cyclomatic: u32,
     functions: Vec<CacheFun>,
     parse_errors: Vec<String>,
+    warnings: Vec<String>,
+    excluded: bool,
 }
 
 /// A cache hit: the reusable report and the file's current signature.
@@ -443,6 +451,8 @@ fn to_cache_funs(fns: &[FunctionReport]) -> Vec<CacheFun> {
             line: f.line,
             cognitive: f.cognitive,
             cyclomatic: f.cyclomatic,
+            limits_cognitive: f.limits.max_cognitive,
+            limits_cyclomatic: f.limits.max_cyclomatic,
             children: to_cache_funs(&f.children),
         })
         .collect()
@@ -456,6 +466,10 @@ fn from_cache_funs(fns: Vec<CacheFun>) -> Vec<FunctionReport> {
             line: f.line,
             cognitive: f.cognitive,
             cyclomatic: f.cyclomatic,
+            limits: cccc_core::annotations::Limits {
+                max_cognitive: f.limits_cognitive,
+                max_cyclomatic: f.limits_cyclomatic,
+            },
             children: from_cache_funs(f.children),
         })
         .collect()
@@ -468,6 +482,8 @@ fn to_cache(r: &FileReport) -> CacheReport {
         cyclomatic: r.cyclomatic,
         functions: to_cache_funs(&r.functions),
         parse_errors: r.parse_errors.clone(),
+        warnings: r.warnings.clone(),
+        excluded: r.excluded,
     }
 }
 
@@ -478,6 +494,8 @@ fn from_cache(c: CacheReport) -> FileReport {
         cyclomatic: c.cyclomatic,
         functions: from_cache_funs(c.functions),
         parse_errors: c.parse_errors,
+        warnings: c.warnings,
+        excluded: c.excluded,
     }
 }
 
@@ -496,16 +514,20 @@ mod tests {
                 line: 1,
                 cognitive: 3,
                 cyclomatic: 2,
+                limits: Default::default(),
                 children: vec![FunctionReport {
                     name: "g".to_string(),
                     kind: "arrow".to_string(),
                     line: 2,
                     cognitive: 0,
                     cyclomatic: 1,
+                    limits: Default::default(),
                     children: Vec::new(),
                 }],
             }],
             parse_errors: vec!["boom".to_string()],
+            warnings: Vec::new(),
+            excluded: false,
         }
     }
 

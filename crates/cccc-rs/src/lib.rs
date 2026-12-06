@@ -39,6 +39,7 @@
 
 use std::path::Path;
 
+use cccc_core::annotations::CommentStyle;
 use cccc_core::guard;
 use cccc_core::ir::{LogicalOp, Node, SwitchCase};
 use cccc_core::report::FileReport;
@@ -55,8 +56,8 @@ pub const DEFAULT_EXTS: &[&str] = &["rs"];
 /// Parse `source` and produce its [`FileReport`], scoring via the core engine.
 /// This is the convenience entry point used by the CLI; for the raw IR (e.g. to
 /// feed a different consumer) use [`to_ir`].
-pub fn analyze_source(path: &Path, source: &str) -> FileReport {
-    guard::analyze(path, source, to_ir)
+pub fn analyze_source(params: &mut guard::AnalysisParams<'_>) -> FileReport {
+    guard::analyze(params.with_ir(to_ir).with_style(&CommentStyle::C))
 }
 
 /// Parse `source` and lower it to the complexity IR, returning the module-level
@@ -358,7 +359,7 @@ mod tests {
     use super::*;
 
     fn analyze(src: &str) -> FileReport {
-        analyze_source(Path::new("test.rs"), src)
+        analyze_source(guard::AnalysisParams::new(Path::new("test.rs"), src).with_ir(to_ir))
     }
 
     fn find<'a>(
@@ -386,6 +387,72 @@ mod tests {
         find(&analyze(src).functions, name)
             .unwrap_or_else(|| panic!("function {name} not found"))
             .cyclomatic
+    }
+
+    /// A `///` doc comment whose whole body is a directive applies to the next
+    /// function, and only that one.
+    #[test]
+    fn doc_comment_directive_attaches_to_the_next_function() {
+        let src = r#"
+            /// cccc:max-cognitive=9
+            fn marked(a: bool) -> u32 { if a { 1 } else { 0 } }
+            fn plain(a: bool) -> u32 { if a { 1 } else { 0 } }
+        "#;
+        let report = analyze(src);
+        assert_eq!(
+            find(&report.functions, "marked")
+                .unwrap()
+                .limits
+                .max_cognitive,
+            Some(9)
+        );
+        assert!(
+            find(&report.functions, "plain").unwrap().limits.is_empty(),
+            "the directive must not leak to the following function"
+        );
+    }
+
+    /// `//` works the same as `///` — both are Rust comment forms.
+    #[test]
+    fn line_comment_directive_is_recognized() {
+        let src = "// cccc:max-cyclomatic=4\nfn f(a: bool) -> u32 { if a { 1 } else { 0 } }\n";
+        assert_eq!(
+            find(&analyze(src).functions, "f")
+                .unwrap()
+                .limits
+                .max_cyclomatic,
+            Some(4)
+        );
+    }
+
+    /// `/* … */` is Rust's other comment form, so a directive may live there.
+    #[test]
+    fn block_comment_directive_is_recognized() {
+        let src = "/* cccc:max-cognitive=7 */\nfn f(a: bool) -> u32 { if a { 1 } else { 0 } }\n";
+        assert_eq!(
+            find(&analyze(src).functions, "f")
+                .unwrap()
+                .limits
+                .max_cognitive,
+            Some(7)
+        );
+    }
+
+    /// `cccc:exclude` drops the function from the report and from the file
+    /// total, so its score is not counted twice.
+    #[test]
+    fn excluded_function_leaves_the_file_total() {
+        let src = r#"
+            // cccc:exclude
+            fn dropped(a: bool) -> u32 { if a { 1 } else { 0 } }
+            fn kept(a: bool) -> u32 { if a { 1 } else { 0 } }
+        "#;
+        let report = analyze(src);
+        assert!(find(&report.functions, "dropped").is_none());
+        assert!(find(&report.functions, "kept").is_some());
+        // `kept` is `if` + flat `else` = 2; the excluded function would have
+        // added its own 2 to the file total.
+        assert_eq!(report.cognitive, 2, "only `kept` is counted");
     }
 
     #[test]

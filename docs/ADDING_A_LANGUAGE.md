@@ -72,16 +72,32 @@ the binary (Step 3) and `cccc_cli::run` rely on:
 
 ```rust
 use std::path::Path;
+use cccc_core::guard::AnalysisParams;
 use cccc_core::report::FileReport;
 
 /// File extensions analyzed by default (when `--ext` is not given).
 pub const DEFAULT_EXTS: &[&str] = &["py", "pyi"];
 
-/// Parse `source` (named by `path`) and produce its scored [`FileReport`].
-pub fn analyze_source(path: &Path, source: &str) -> FileReport {
-    cccc_core::guard::analyze(path, source, to_ir)
+/// Parse one file and produce its scored [`FileReport`].
+///
+/// The caller fills `path`/`source`; your adapter adds its lowering step (and,
+/// ideally, its own `CommentStyle`) and hands the result to `guard::analyze`.
+pub fn analyze_source(params: &mut AnalysisParams<'_>) -> FileReport {
+    // Build with `new(path, source)`, then add what this adapter owns.
+    guard::analyze(params.with_ir(to_ir))
 }
 ```
+
+> The registry stores `analyze_source` as
+> `fn(&mut AnalysisParams<'_>) -> FileReport` (that is `cccc_cli::AnalyzeFn`).
+> The adapter mutates the params it is handed — adding its lowering step with
+> `with_ir` and its `CommentStyle` with `with_style` — instead of rebuilding them,
+> and a parameter added to `AnalysisParams` later never changes this signature.
+>
+> `with_ir` boxes the lowering step itself, so an adapter passes its plain `to_ir`
+> (or a closure carrying per-dialect context, as the Lisp family does) and never
+> writes `Box::new`. The registry stores a separate `to_ir` fn pointer per
+> language (`lang::ToIrFn`) so the CLI can build the params `analyze` requires.
 
 > Go through `cccc_core::guard::analyze` rather than calling
 > `cccc_core::engine::analyze` yourself: it refuses pathologically nested input
@@ -89,10 +105,6 @@ pub fn analyze_source(path: &Path, source: &str) -> FileReport {
 > cannot overflow the stack and abort the whole run. The regression test in
 > `crates/cccc-cli/tests/deep_nesting.rs` covers every registered language and
 > fails until you add a nested-`if` template for yours.
-
-> `analyze_source`'s signature **must** be `fn(&Path, &str) -> FileReport` — that
-> is `cccc_cli::AnalyzeFn`. `guard::analyze` itself is generic over languages;
-> you only supply the `to_ir` that produces the `Vec<ir::Node>`.
 
 Optionally also expose `to_ir(path, source) -> (Vec<Node>, Vec<String>)` (the IR
 plus parser-error strings) for embedders who want the raw IR — `cccc-es` does.
@@ -209,6 +221,35 @@ free and identically across languages: argument parsing (`--lang`, `--config`,
 config-file handling, `.gitignore`-aware file discovery, parallel analysis,
 summary / ranking, JSON / table / simple rendering, and the exit-code convention
 (`0` ok / `1` threshold exceeded / `2` cannot proceed).
+
+Source annotations (`cccc:max-cognitive=N`, `cccc:exclude`, …) also come for
+free: `cccc_core::guard::analyze` scans for them and applies them around your
+`to_ir`. The one thing you declare is how your language writes comments, because
+core deliberately does not know any language:
+
+```rust
+use cccc_core::annotations::CommentStyle;
+
+/// Your language's comment forms: markers that run to end of line, plus the
+/// block pair when the language has one.
+const STYLE: CommentStyle = CommentStyle {
+    line: &["//"],
+    block: Some(("/*", "*/")),
+};
+
+pub fn analyze_source(params: &mut AnalysisParams<'_>) -> FileReport {
+    guard::analyze(params.with_ir(to_ir).with_style(&STYLE))
+}
+```
+
+`CommentStyle::C`, `::HASH`, and `::SEMICOLON` cover the common cases. Because the
+declaration travels with the adapter rather than being keyed on the file
+extension, a language reached through `--ext` still gets its directives, and no
+core change is needed to add a language.
+
+> Adapters that do not call `with_style` fall back to the file extension via a
+> small built-in table — the behaviour every language had before the field
+> existed. New adapters should always pass their own style.
 
 > Extensions must be **disjoint** across languages, since dispatch is by
 > extension. If two languages would claim the same extension, the one registered

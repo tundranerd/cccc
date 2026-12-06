@@ -121,16 +121,18 @@ pub fn print_top_table(report: &TopReport) {
 /// containing them.
 pub fn print_simple(
     reports: &[FileReport],
-    selected: &dyn Fn(&FunctionReport) -> bool,
-    limits: Option<(Option<u32>, Option<u32>)>,
+    selected: &dyn Fn(Option<cccc_core::annotations::Limits>, &FunctionReport) -> bool,
+    violations: bool,
+    file_limits: &dyn Fn(&str) -> Option<cccc_core::annotations::Limits>,
+    global: (Option<u32>, Option<u32>),
 ) -> (usize, usize) {
-    let limits = limits.unwrap_or_default();
     let mut fn_count = 0;
     let mut file_count = 0;
     with_stdout(|out| {
         for file in reports {
+            let fallback = file_limits(&file.path);
             let mut hits: Vec<&FunctionReport> = Vec::new();
-            collect_selected(&file.functions, selected, &mut hits);
+            collect_selected(&file.functions, &|f| selected(fallback, f), &mut hits);
             if hits.is_empty() {
                 continue;
             }
@@ -139,6 +141,18 @@ pub fn print_simple(
             file_count += 1;
             fn_count += hits.len();
             for f in hits {
+                // `--violations` marks each metric at that function's own
+                // ceiling, so a suppression or override is visible in the
+                // `(max N)` it is compared against.
+                let marks = if violations {
+                    let base = fallback.unwrap_or_default().overlaid(f.limits);
+                    (
+                        base.max_cognitive.or(global.0),
+                        base.max_cyclomatic.or(global.1),
+                    )
+                } else {
+                    (None, None)
+                };
                 let line = simple_line(
                     &file.path,
                     f.line,
@@ -146,7 +160,7 @@ pub fn print_simple(
                     &f.kind,
                     f.cognitive,
                     f.cyclomatic,
-                    limits,
+                    marks,
                 );
                 writeln!(out, "{line}")?;
             }

@@ -19,18 +19,24 @@
 
 use std::path::Path;
 
+use cccc_core::annotations::CommentStyle;
 use cccc_core::guard;
 use cccc_core::ir::{LogicalOp, Node, SwitchCase};
 use cccc_core::report::FileReport;
 use zigsyn::ast::*;
 use zigsyn::token::{Keyword, Token};
 
+/// This language's comment forms, where a `cccc:` directive may appear.
+///
+/// `//` to end of line, plus `/* … */`.
+const STYLE: CommentStyle = CommentStyle::C;
+
 /// File extensions analyzed by default (when `--ext` is not given).
 pub const DEFAULT_EXTS: &[&str] = &["zig"];
 
 /// Parse `source` and produce its [`FileReport`], scoring via the core engine.
-pub fn analyze_source(path: &Path, source: &str) -> FileReport {
-    guard::analyze(path, source, to_ir)
+pub fn analyze_source(params: &mut guard::AnalysisParams<'_>) -> FileReport {
+    guard::analyze(params.with_ir(to_ir).with_style(&STYLE))
 }
 
 /// Parse `source` and lower it to the complexity IR.
@@ -560,7 +566,7 @@ mod tests {
     use cccc_core::report::FunctionReport;
 
     fn analyze(source: &str) -> FileReport {
-        analyze_source(Path::new("test.zig"), source)
+        analyze_source(guard::AnalysisParams::new(Path::new("test.zig"), source).with_ir(to_ir))
     }
 
     fn find<'a>(functions: &'a [FunctionReport], name: &str) -> Option<&'a FunctionReport> {

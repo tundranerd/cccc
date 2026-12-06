@@ -33,6 +33,26 @@ pub enum Format {
 /// File names searched for during upward discovery, in priority order.
 const CONFIG_NAMES: &[&str] = &["cccc.toml", ".cccc.toml"];
 
+/// One `[[overrides]]` rule: the files it covers and the ceilings they get.
+///
+/// ```toml
+/// [[overrides]]
+/// paths          = ["crates/conformance/src/drift.rs"]
+/// max-cognitive  = 8
+/// max-cyclomatic = 8
+/// ```
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct Override {
+    /// Paths or globs this rule applies to, matched like `exclude` patterns
+    /// but anchored to the config file's directory.
+    pub paths: Vec<String>,
+    /// Cognitive ceiling for these files; absent keeps the global one.
+    pub max_cognitive: Option<u32>,
+    /// Cyclomatic ceiling for these files; absent keeps the global one.
+    pub max_cyclomatic: Option<u32>,
+}
+
 /// The deserialized `cccc.toml`. Every field is optional; an absent field means
 /// "defer to the CLI flag or the built-in default". Unknown keys are rejected so
 /// typos surface as errors instead of being silently ignored.
@@ -60,6 +80,10 @@ pub struct Config {
     pub max_cognitive: Option<u32>,
     /// Fail if any function's cyclomatic complexity exceeds this.
     pub max_cyclomatic: Option<u32>,
+    /// Per-file ceiling overrides. Each rule names the files it applies to and
+    /// the ceiling(s) they get instead of the project-wide one.
+    #[serde(default)]
+    pub overrides: Option<Vec<Override>>,
     /// Only report functions whose complexity is >= this.
     pub min: Option<u32>,
     /// Only report functions over `max-cognitive` / `max-cyclomatic`.

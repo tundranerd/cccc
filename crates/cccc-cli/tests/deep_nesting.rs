@@ -103,12 +103,16 @@ fn nesting_at_the_limit_is_analyzed_in_every_language() {
         if parser_depth_limit(lang.name).is_some() {
             // Past its own limit the parser reports an error instead.
             let (file, src) = nested_ifs(lang.name, n);
-            let report = (lang.analyze)(Path::new(file), &src);
+            let report = (lang.analyze)(
+                cccc_core::guard::AnalysisParams::new(Path::new(file), &src).with_ir(lang.to_ir),
+            );
             assert!(!report.parse_errors.is_empty(), "{}", lang.name);
         }
         let n = parser_depth_limit(lang.name).unwrap_or(n);
         let (file, src) = nested_ifs(lang.name, n);
-        let report = (lang.analyze)(Path::new(file), &src);
+        let report = (lang.analyze)(
+            cccc_core::guard::AnalysisParams::new(Path::new(file), &src).with_ir(lang.to_ir),
+        );
         assert!(
             report.parse_errors.is_empty(),
             "{}: {:?}",
@@ -136,7 +140,9 @@ fn bracket_nesting_past_the_limit_is_refused_in_every_language() {
     let bomb = "(".repeat(100_000);
     for lang in LANGUAGES {
         let file = format!("bomb.{}", lang.exts[0]);
-        let report = (lang.analyze)(Path::new(&file), &bomb);
+        let report = (lang.analyze)(
+            cccc_core::guard::AnalysisParams::new(Path::new(&file), &bomb).with_ir(lang.to_ir),
+        );
         assert!(report.functions.is_empty(), "{}", lang.name);
         assert_eq!(report.parse_errors.len(), 1, "{}", lang.name);
         assert!(
@@ -155,10 +161,19 @@ fn keyword_nested_functions_past_the_limit_are_refused() {
     let python = LANGUAGES.iter().find(|l| l.name == "python").unwrap();
     let lambdas = |n: usize| format!("f = {}1\n", "lambda: ".repeat(n));
 
-    let ok = (python.analyze)(Path::new("ok.py"), &lambdas(MAX_NESTING_DEPTH));
+    let ok = (python.analyze)(
+        cccc_core::guard::AnalysisParams::new(Path::new("ok.py"), &lambdas(MAX_NESTING_DEPTH))
+            .with_ir(python.to_ir),
+    );
     assert!(ok.parse_errors.is_empty(), "{:?}", ok.parse_errors);
 
-    let deep = (python.analyze)(Path::new("deep.py"), &lambdas(MAX_NESTING_DEPTH + 1));
+    let deep = (python.analyze)(
+        cccc_core::guard::AnalysisParams::new(
+            Path::new("deep.py"),
+            &lambdas(MAX_NESTING_DEPTH + 1),
+        )
+        .with_ir(python.to_ir),
+    );
     assert!(deep.functions.is_empty());
     assert_eq!(deep.parse_errors.len(), 1);
     assert!(deep.parse_errors[0].starts_with("functions nested deeper than"));
