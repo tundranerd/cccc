@@ -71,6 +71,7 @@ mod parser;
 
 use std::path::Path;
 
+use cccc_core::annotations::CommentStyle;
 use cccc_core::guard;
 use cccc_core::ir::Node;
 use cccc_core::report::FileReport;
@@ -78,11 +79,18 @@ use cccc_core::report::FileReport;
 /// File extensions analyzed by default (when `--ext` is not given).
 pub const DEFAULT_EXTS: &[&str] = &["vb"];
 
+/// VB.NET comments run from `'` (and the typographic quotes the lexer also
+/// accepts) to end of line; there is no block comment.
+const STYLE: CommentStyle = CommentStyle {
+    line: &["'", "\u{2018}", "\u{2019}"],
+    block: None,
+};
+
 /// Parse `source` and produce its [`FileReport`], scoring via the core engine.
 /// This is the convenience entry point used by the CLI; for the raw IR (e.g. to
 /// feed a different consumer) use [`to_ir`].
-pub fn analyze_source(path: &Path, source: &str) -> FileReport {
-    guard::analyze(path, source, to_ir)
+pub fn analyze_source(params: &mut guard::AnalysisParams<'_>) -> FileReport {
+    guard::analyze(params.with_ir(to_ir).with_style(&STYLE))
 }
 
 /// Parse `source` and lower it to the complexity IR, returning the module-level
@@ -109,7 +117,7 @@ mod tests {
     use cccc_core::report::FunctionReport;
 
     fn analyze(src: &str) -> FileReport {
-        analyze_source(Path::new("Test.vb"), src)
+        analyze_source(guard::AnalysisParams::new(Path::new("Test.vb"), src).with_ir(to_ir))
     }
 
     /// Every unit of the report, depth-first in source order.

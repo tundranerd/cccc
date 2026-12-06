@@ -80,55 +80,33 @@ impl Limits {
     }
 }
 
-/// How a language spells comments. `line` lists the accepted markers; `block`
-/// is the `(open, close)` pair for block comments, when the language has one.
+/// How a language spells comments. Each adapter supplies its own, so core
+/// carries no extension→language mapping and adding a language never edits
+/// this crate.
+///
+/// `line` lists the accepted markers; `block` is the `(open, close)` pair for
+/// block comments, when the language has one.
 pub struct CommentStyle {
     pub line: &'static [&'static str],
     pub block: Option<(&'static str, &'static str)>,
 }
 
-const SLASH: &CommentStyle = &CommentStyle {
-    line: &["//"],
-    block: Some(("/*", "*/")),
-};
-const SLASH_OR_HASH: &CommentStyle = &CommentStyle {
-    line: &["//", "#"],
-    block: Some(("/*", "*/")),
-};
-const HASH: &CommentStyle = &CommentStyle {
-    line: &["#"],
-    block: None,
-};
-const SEMICOLON: &CommentStyle = &CommentStyle {
-    line: &[";"],
-    block: None,
-};
-const APOSTROPHE: &CommentStyle = &CommentStyle {
-    line: &["'"],
-    block: None,
-};
-
-/// The comment style for a file, by extension. Extensions are grouped by the
-/// comment syntax they share, not by adapter: two adapters with the same syntax
-/// need only one entry here.
-pub fn style_for_path(path: &std::path::Path) -> Option<&'static CommentStyle> {
-    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-    Some(match ext.as_str() {
-        // C-family: `//` and `/* */`.
-        "c" | "h" | "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx" | "h++" | "tpp" | "ipp" | "cs"
-        | "csx" | "dart" | "ts" | "tsx" | "js" | "jsx" | "mts" | "cts" | "mjs" | "cjs" | "go"
-        | "java" | "kt" | "kts" | "scala" | "sc" | "swift" | "zig" | "rs" => SLASH,
-        // PHP accepts both `//` and `#`.
-        "php" => SLASH_OR_HASH,
-        // `#` to end of line.
-        "py" | "pyi" | "rb" | "sh" | "bash" | "bats" | "pl" | "pm" | "t" => HASH,
-        // Lisp family.
-        "scm" | "ss" | "sld" | "rkt" | "rktl" | "rktd" | "clj" | "cljs" | "cljc" | "lisp"
-        | "lsp" | "cl" | "el" => SEMICOLON,
-        // VB.NET.
-        "vb" => APOSTROPHE,
-        _ => return None,
-    })
+impl CommentStyle {
+    /// `//` and `/* … */` — the C family and most brace languages.
+    pub const C: Self = Self {
+        line: &["//"],
+        block: Some(("/*", "*/")),
+    };
+    /// `#` to end of line — Python, Ruby, shell, Perl.
+    pub const HASH: Self = Self {
+        line: &["#"],
+        block: None,
+    };
+    /// `;` to end of line — the Lisp family.
+    pub const SEMICOLON: Self = Self {
+        line: &[";"],
+        block: None,
+    };
 }
 
 /// One parsed directive attached to the comment line it appeared on.
@@ -173,12 +151,11 @@ pub struct Targets {
     pub warnings: Vec<String>,
 }
 
-/// Scan `source` for `cccc:` directives using `style`. Returns empty directives
-/// for a file with no recognized extension or no `cccc:` token at all, so the
-/// common case costs one substring search.
-pub fn scan(source: &str, style: Option<&CommentStyle>) -> Directives {
+/// Scan `source` for `cccc:` directives using the calling language's `style`.
+/// Returns empty directives for a file without the `cccc:` token, so the common
+/// case costs one substring search.
+pub fn scan(source: &str, style: &CommentStyle) -> Directives {
     let mut out = Directives::default();
-    let Some(style) = style else { return out };
     if !source.contains(PREFIX) {
         return out;
     }
@@ -192,8 +169,10 @@ pub fn scan(source: &str, style: Option<&CommentStyle>) -> Directives {
             i += 1;
             continue;
         }
-        if let Some((open, close)) = style.block {
-            if let Some(rest) = trimmed.strip_prefix(open) {
+        if let Some((open, close)) = style.block
+            && let Some(rest) = trimmed.strip_prefix(open)
+        {
+            {
                 // Single-line `/* … */` is the common form; a multi-line block
                 // is scanned to its close so its body is judged whole.
                 if let Some(end) = rest.find(close) {
@@ -488,8 +467,9 @@ pub fn excluded_report(label: &str, warnings: Vec<String>) -> FileReport {
 mod tests {
     use super::*;
 
+    /// The C-family style, which every non-annotated test uses.
     fn scan_rs(src: &str) -> Directives {
-        scan(src, style_for_path(std::path::Path::new("t.rs")))
+        scan(src, &CommentStyle::C)
     }
 
     /// A single `fn a` at line 1, so nothing follows it.
@@ -549,8 +529,7 @@ mod tests {
 
     #[test]
     fn exclude_file_is_recognized() {
-        assert!(scan_rs("# cccc:exclude-file\n").warnings.is_empty());
-        assert!(scan("# cccc:exclude-file\n", Some(HASH)).exclude_file);
+        assert!(scan("# cccc:exclude-file\n", &CommentStyle::HASH).exclude_file);
     }
 
     #[test]
@@ -590,29 +569,30 @@ mod tests {
     }
 
     #[test]
-    fn python_hash_and_quote_styles() {
-        let py = scan(
-            "# cccc:max-cognitive=4\n",
-            style_for_path(std::path::Path::new("t.py")),
-        );
+    fn each_style_parses_its_own_marker() {
+        let cog = |d: Directives| d.entries.values().next().unwrap().limits.max_cognitive;
         assert_eq!(
-            py.entries.values().next().unwrap().limits.max_cognitive,
+            cog(scan("# cccc:max-cognitive=4\n", &CommentStyle::HASH)),
             Some(4)
         );
-        let vb = scan(
-            "' cccc:max-cognitive=4\n",
-            style_for_path(std::path::Path::new("t.vb")),
-        );
         assert_eq!(
-            vb.entries.values().next().unwrap().limits.max_cognitive,
+            cog(scan("; cccc:max-cognitive=4\n", &CommentStyle::SEMICOLON)),
             Some(4)
         );
-        let lisp = scan(
-            "; cccc:max-cognitive=4\n",
-            style_for_path(std::path::Path::new("t.clj")),
-        );
+        // A marker outside the adapter's style is prose, not a directive.
+        assert!(scan("# cccc:max-cognitive=4\n", &CommentStyle::C).is_empty());
+    }
+
+    #[test]
+    fn adapter_specific_style_works_without_core_knowledge() {
+        // VB.NET: `'` to end of line, a style core has no constant for.
+        let vb = CommentStyle {
+            line: &["'"],
+            block: None,
+        };
+        let d = scan("' cccc:max-cognitive=4\n", &vb);
         assert_eq!(
-            lisp.entries.values().next().unwrap().limits.max_cognitive,
+            d.entries.values().next().unwrap().limits.max_cognitive,
             Some(4)
         );
     }

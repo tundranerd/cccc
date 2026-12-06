@@ -1703,3 +1703,31 @@ fn unrecognized_directive_warns_without_failing() {
         .stderr(predicates::str::contains("bogus"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn annotation_applies_to_a_custom_extension_routed_to_rust() {
+    // `--ext rust=rsx` routes `.rsx` to the Rust adapter, and the file's
+    // `cccc:` directive still applies: the adapter knows its own comment
+    // syntax, so a routing flag never changes where directives are found.
+    let dir = std::env::temp_dir().join("cccc_ann_custom_ext");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("a.rsx"),
+        "// cccc:max-cognitive=9\nfn drift(max: i32) -> i32 {\n    for _ in 0..max {\n        for _ in 0..max {\n            if max > 0 { return 1; }\n        }\n    }\n    0\n}\n",
+    )
+    .unwrap();
+    run_here(
+        &dir,
+        &[
+            "--no-config",
+            "--ext",
+            "rust=rsx",
+            "--max-cognitive",
+            "2",
+            ".",
+        ],
+    )
+    .success();
+    let _ = std::fs::remove_dir_all(&dir);
+}

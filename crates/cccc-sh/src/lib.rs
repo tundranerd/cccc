@@ -60,10 +60,16 @@
 
 use std::path::Path;
 
+use cccc_core::annotations::CommentStyle;
 use cccc_core::guard;
 use cccc_core::ir::{LogicalOp, Node, SwitchCase};
 use cccc_core::report::FileReport;
 use tree_sitter::Node as TsNode;
+
+/// This language's comment forms, where a `cccc:` directive may appear.
+///
+/// `#` to end of line.
+const STYLE: CommentStyle = CommentStyle::HASH;
 
 /// File extensions analyzed by default (when `--ext` is not given): shell
 /// scripts and Bats test files.
@@ -72,8 +78,8 @@ pub const DEFAULT_EXTS: &[&str] = &["sh", "bash", "bats"];
 /// Parse `source` and produce its [`FileReport`], scoring via the core engine.
 /// This is the convenience entry point used by the CLI; for the raw IR (e.g. to
 /// feed a different consumer) use [`to_ir`].
-pub fn analyze_source(path: &Path, source: &str) -> FileReport {
-    guard::analyze(path, source, to_ir)
+pub fn analyze_source(params: &mut guard::AnalysisParams<'_>) -> FileReport {
+    guard::analyze(params.with_ir(to_ir).with_style(&STYLE))
 }
 
 /// Parse `source` and lower it to the complexity IR, returning the module-level

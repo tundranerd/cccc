@@ -36,26 +36,114 @@ pub const MAX_NESTING_DEPTH: usize = 1000;
 /// has to switch stacks.
 pub const STACK_SIZE: usize = 256 << 20;
 
-/// Lower `source` with `to_ir` and score it, as every adapter's
-/// `analyze_source` does — but refusing over-deep input and running on a stack
-/// big enough for anything that passes. Callers that use `to_ir` directly get
-/// neither protection.
+/// Everything [`analyze`] needs for one file.
 ///
-/// This is also where source annotations ([`crate::annotations`]) are applied,
-/// so every adapter gets them for free: `cccc:exclude-file` skips the file
-/// outright, `cccc:exclude` strips the named functions from the IR *before* the
-/// engine scores it (the file total must not keep counting them), and the
-/// `max-*` ceilings are attached to the resulting report.
-pub fn analyze(
-    path: &Path,
-    source: &str,
-    to_ir: impl FnOnce(&Path, &str) -> (Vec<Node>, Vec<String>),
-) -> FileReport {
+/// A single struct rather than a positional signature, so the call can grow a
+/// parameter without breaking every adapter: a new knob is added here and read
+/// with `let Some(..)` inside [`analyze`], while existing callers keep their
+/// `..Default::default()` (or leave the field `None`).
+///
+/// `to_ir` is the per-language lowering step. It is a generic parameter rather
+/// than a field of `dyn FnOnce` so no adapter pays for a box per file.
+pub struct AnalysisParams<'a> {
+    pub path: &'a Path,
+    pub source: &'a str,
+    /// Lowering step for this file's language, set by
+    /// [`AnalysisParams::with_ir`]. [`analyze`] requires it: every file is
+    /// lowered by exactly one language.
+    pub ir: Option<IrFn>,
+    /// How this language writes comments, so a `cccc:` directive can be found
+    /// in them. `None` falls back to the file extension; an adapter that knows
+    /// its own syntax sets it with [`AnalysisParams::with_style`], so a file
+    /// reached through `--ext` keeps its directives.
+    pub style: Option<&'a annotations::CommentStyle>,
+}
+
+/// The lowering step an adapter hands to [`analyze`]: source in, module-level IR
+/// plus any parser-error strings out.
+///
+/// Boxed so an adapter may pass a plain `fn` or a closure that carries per-dialect
+/// context (the Lisp family forwards a preset and two dispatch `fn`s). Boxed
+/// rather than `&dyn` because `&mut AnalysisParams` is invariant in its lifetime:
+/// a method storing a borrow into it would demand a borrow that outlives every
+/// caller, which no local can satisfy.
+pub type IrFn = Box<dyn Fn(&Path, &str) -> (Vec<Node>, Vec<String>)>;
+
+impl<'a> AnalysisParams<'a> {
+    /// Params for one file. The adapter adds its lowering step with
+    /// [`AnalysisParams::with_ir`] and, ideally, its comment style with
+    /// [`AnalysisParams::with_style`].
+    pub fn new(path: &'a Path, source: &'a str) -> Self {
+        Self {
+            path,
+            source,
+            ir: None,
+            style: None,
+        }
+    }
+
+    /// Replace the lowering step, boxing it for the caller.
+    ///
+    /// Takes any `Fn` — a plain `fn` or a closure carrying per-dialect context —
+    /// so a caller never writes `Box::new` itself.
+    pub fn with_ir<F>(&mut self, ir: F) -> &mut Self
+    where
+        F: for<'p, 's> Fn(&'p Path, &'s str) -> (Vec<Node>, Vec<String>) + 'static,
+    {
+        self.ir = Some(Box::new(ir));
+        self
+    }
+
+    /// Set the language's own comment style.
+    pub fn with_style(&mut self, style: &'a annotations::CommentStyle) -> &mut Self {
+        self.style = Some(style);
+        self
+    }
+}
+
+/// Analyze one file, scoring its IR and applying its `cccc:` annotations.
+///
+/// Refuses over-deep input and runs on a stack big enough for anything that
+/// passes, so a hostile or generated file cannot abort a multi-file run. This is
+/// also where source annotations ([`crate::annotations`]) are applied:
+/// `cccc:exclude-file` skips the file outright, `cccc:exclude` strips the named
+/// functions from the IR *before* the engine scores it (the file total must not
+/// keep counting them), and the `max-*` ceilings are attached to the report.
+pub fn analyze(params: &mut AnalysisParams<'_>) -> FileReport {
+    let AnalysisParams {
+        path,
+        source,
+        style,
+        ir,
+    } = params;
+
+    // Validate the params before anything else: a missing lowering step is a
+    // caller mistake, so abort here rather than after reading the source,
+    // resolving a comment style, or entering the large-stack closure.
     let label = path.display().to_string();
+    let Some(to_ir) = ir.as_deref() else {
+        return skipped(
+            &label,
+            "no lowering step supplied: call AnalysisParams::with_ir",
+        );
+    };
+
+    // The optional knobs are read here, so adding one never changes the
+    // signature above.
+    let inferred;
+    let style = match style {
+        Some(style) => style,
+        None => {
+            inferred = style_for_extension(path);
+            &inferred
+        }
+    };
+
     if let Some(line) = too_deep_at(source) {
         return refused(&label, &format!("line {line}: "));
     }
-    let mut directives = annotations::scan(source, annotations::style_for_path(path));
+
+    let mut directives = annotations::scan(source, style);
     if directives.exclude_file {
         let mut warnings = std::mem::take(&mut directives.warnings);
         if directives.has_other_directives() {
@@ -63,6 +151,7 @@ pub fn analyze(
         }
         return annotations::excluded_report(&label, warnings);
     }
+
     stacker::maybe_grow(STACK_SIZE, STACK_SIZE, || {
         let (mut nodes, parse_errors) = to_ir(path, source);
         let targets = directives.resolve(&nodes);
@@ -79,11 +168,50 @@ pub fn analyze(
     })
 }
 
-/// An empty report whose only content is the parse error explaining why the
-/// file was skipped; `site` says where the nesting got too deep.
+/// The extension→comment-style table the extension fallback uses.
+///
+/// An adapter that passes its own [`annotations::CommentStyle`] never consults
+/// this, so a language added that way needs no core change.
+fn style_for_extension(path: &Path) -> annotations::CommentStyle {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase());
+    match ext.as_deref() {
+        // `#` to end of line.
+        Some("py" | "pyi" | "rb" | "sh" | "bash" | "bats" | "pl" | "pm" | "t") => {
+            annotations::CommentStyle::HASH
+        }
+        // Lisp family.
+        Some(
+            "scm" | "ss" | "sld" | "rkt" | "rktl" | "rktd" | "clj" | "cljs" | "cljc" | "lisp"
+            | "lsp" | "cl" | "el",
+        ) => annotations::CommentStyle::SEMICOLON,
+        // PHP also accepts `#`.
+        Some("php") => annotations::CommentStyle {
+            line: &["//", "#"],
+            block: Some(("/*", "*/")),
+        },
+        // VB.NET: `'` to end of line, no block comment.
+        Some("vb") => annotations::CommentStyle {
+            line: &["'", "\u{2018}", "\u{2019}"],
+            block: None,
+        },
+        // C family (and anything unrecognized).
+        _ => annotations::CommentStyle::C,
+    }
+}
+
 fn refused(label: &str, site: &str) -> FileReport {
     let msg = format!("{site}nested deeper than {MAX_NESTING_DEPTH} levels; file skipped");
     engine::analyze(label, &[], vec![msg])
+}
+
+/// A file skipped over a caller mistake, reported the same way as a refused
+/// file: as a parse error on an empty report, so one bad call cannot panic a
+/// multi-file run.
+fn skipped(label: &str, reason: &str) -> FileReport {
+    engine::analyze(label, &[], vec![reason.to_string()])
 }
 
 /// How many levels deep `functions` nest (0 for none), walked with an explicit
@@ -153,12 +281,70 @@ mod tests {
         assert_eq!(too_deep_at(&src), None);
     }
 
+    /// `style: None` resolves from the extension; `with_style` overrides it.
+    /// This is the knob that lets an adapter bypass the table.
+    #[test]
+    fn supplied_style_beats_the_extension_fallback() {
+        // A Python file whose directive uses `#`. Reached as `t.ts` the
+        // extension table would say C style and miss it.
+        let src = "# cccc:exclude\ndef f():\n    pass\n";
+        let inferred = analyze(
+            AnalysisParams::new(Path::new("t.ts"), src).with_ir(|_, _| (Vec::new(), Vec::new())),
+        );
+        assert!(
+            inferred.functions.is_empty(),
+            "no functions lowered, so nothing to exclude — trivially empty"
+        );
+
+        // The same source lowered with a `def` node, extension still `.ts`:
+        // the C-style fallback does not see the `#` directive, so `f` survives.
+        fn lower(_: &Path, _: &str) -> (Vec<Node>, Vec<String>) {
+            (
+                vec![Node::Function {
+                    name: "f".into(),
+                    kind: "function".into(),
+                    line: 2,
+                    body: Vec::new(),
+                }],
+                Vec::new(),
+            )
+        }
+        let by_extension = analyze(AnalysisParams::new(Path::new("t.ts"), src).with_ir(lower));
+        assert_eq!(
+            by_extension.functions.len(),
+            1,
+            "fallback missed the directive"
+        );
+
+        // Passing the real style for the language finds it and drops `f`.
+        let with_style = analyze(
+            AnalysisParams::new(Path::new("t.ts"), src)
+                .with_ir(lower)
+                .with_style(&annotations::CommentStyle::HASH),
+        );
+        assert!(with_style.functions.is_empty(), "supplied style honored");
+    }
+
+    /// `IrFn` that must never run: the nesting check rejects the input first.
+    fn refuse(_: &Path, _: &str) -> (Vec<Node>, Vec<String>) {
+        unreachable!("over-deep input must be refused before lowering")
+    }
+
+    /// A caller that forgot `with_ir` gets a reported skip, not a panic: one
+    /// bad call must not abort a multi-file run.
+    #[test]
+    fn missing_ir_is_reported_not_panicked() {
+        let report = analyze(&mut AnalysisParams::new(Path::new("t.rs"), "fn f() {}"));
+        assert!(report.functions.is_empty());
+        assert_eq!(report.parse_errors.len(), 1);
+        assert!(report.parse_errors[0].contains("no lowering step"));
+    }
+
     #[test]
     fn too_deep_input_never_reaches_the_adapter() {
         let report = analyze(
-            Path::new("deep.x"),
-            &nested(MAX_NESTING_DEPTH + 1),
-            |_, _| unreachable!("over-deep input must be refused before lowering"),
+            AnalysisParams::new(Path::new("deep.x"), &nested(MAX_NESTING_DEPTH + 1))
+                .with_ir(refuse),
         );
         assert_eq!(report.path, "deep.x");
         assert!(report.functions.is_empty());
@@ -194,30 +380,36 @@ mod tests {
     #[test]
     fn functions_nested_past_the_limit_are_refused() {
         // Keyword-delimited nesting: no brackets for the source check to see.
-        let nest = |depth: usize| {
-            move |_: &Path, _: &str| {
-                let mut node = Node::Function {
+        // A `fn` pointer cannot capture `depth`, so the two depths the test
+        // needs are named explicitly.
+        fn nest_to(depth: usize) -> (Vec<Node>, Vec<String>) {
+            let mut node = Node::Function {
+                name: "f".into(),
+                kind: "function".into(),
+                line: 1,
+                body: Vec::new(),
+            };
+            for _ in 1..depth {
+                node = Node::Function {
                     name: "f".into(),
                     kind: "function".into(),
                     line: 1,
-                    body: Vec::new(),
+                    body: vec![node],
                 };
-                for _ in 1..depth {
-                    node = Node::Function {
-                        name: "f".into(),
-                        kind: "function".into(),
-                        line: 1,
-                        body: vec![node],
-                    };
-                }
-                (vec![node], Vec::new())
             }
-        };
-        let ok = analyze(Path::new("ok.x"), "", nest(MAX_NESTING_DEPTH));
+            (vec![node], Vec::new())
+        }
+        fn nest_at_limit(_: &Path, _: &str) -> (Vec<Node>, Vec<String>) {
+            nest_to(MAX_NESTING_DEPTH)
+        }
+        fn nest_past_limit(_: &Path, _: &str) -> (Vec<Node>, Vec<String>) {
+            nest_to(MAX_NESTING_DEPTH + 1)
+        }
+        let ok = analyze(AnalysisParams::new(Path::new("ok.x"), "").with_ir(nest_at_limit));
         assert!(ok.parse_errors.is_empty());
         assert_eq!(function_depth(&ok.functions), MAX_NESTING_DEPTH);
 
-        let deep = analyze(Path::new("deep.x"), "", nest(MAX_NESTING_DEPTH + 1));
+        let deep = analyze(AnalysisParams::new(Path::new("deep.x"), "").with_ir(nest_past_limit));
         assert!(deep.functions.is_empty());
         assert_eq!(deep.parse_errors.len(), 1);
         assert!(deep.parse_errors[0].starts_with("functions nested deeper than"));
@@ -234,10 +426,10 @@ mod tests {
                 burn(n - 1) + pad[n % 1024] as usize
             }
         }
-        let report = analyze(Path::new("ok.x"), "", |_, _| {
+        let report = analyze(AnalysisParams::new(Path::new("ok.x"), "").with_ir(|_, _| {
             std::hint::black_box(burn(64 * 1024));
             (Vec::new(), Vec::new())
-        });
+        }));
         assert!(report.parse_errors.is_empty());
     }
 }

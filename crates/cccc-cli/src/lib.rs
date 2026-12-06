@@ -48,7 +48,7 @@ const PARALLEL_THRESHOLD: usize = 16;
 
 /// Analyze one file's source into a [`FileReport`]. Implemented per language by
 /// the relevant adapter (e.g. `cccc_es::analyze_source`).
-pub type AnalyzeFn = fn(&Path, &str) -> FileReport;
+pub type AnalyzeFn = fn(&mut cccc_core::guard::AnalysisParams<'_>) -> FileReport;
 
 /// Stack size for every thread that analyzes files or handles reports: the one
 /// [`run`] works on and each rayon worker. It covers what adapters are
@@ -601,7 +601,8 @@ fn read_and_analyze(
     match std::fs::read_to_string(path) {
         Ok(src) => {
             let sig = mtime.map(|m| cache::sig_for(src.as_bytes(), m));
-            Some(((language.analyze)(path, &src), sig))
+            let mut params = cccc_core::guard::AnalysisParams::new(path, &src);
+            Some(((language.analyze)(params.with_ir(language.to_ir)), sig))
         }
         Err(e) => {
             eprintln!("cccc: cannot read {}: {e}", path.display());

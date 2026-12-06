@@ -2,7 +2,7 @@ use super::*;
 use cccc_core::report::FunctionReport;
 
 fn analyze(src: &str) -> FileReport {
-    analyze_source(Path::new("test.sh"), src)
+    analyze_source(guard::AnalysisParams::new(Path::new("test.sh"), src).with_ir(to_ir))
 }
 
 fn find<'a>(fns: &'a [FunctionReport], name: &str) -> Option<&'a FunctionReport> {
@@ -284,7 +284,7 @@ setup() {
 
 @test unquoted name { :; }
 "#;
-    let r = analyze_source(Path::new("t.bats"), src);
+    let r = analyze_source(guard::AnalysisParams::new(Path::new("t.bats"), src).with_ir(to_ir));
     assert!(r.parse_errors.is_empty(), "{:?}", r.parse_errors);
     let got: Vec<(&str, &str, u32)> = r
         .functions
@@ -305,7 +305,7 @@ setup() {
 #[test]
 fn bats_test_marker_function_is_a_test_unit() {
     let src = "check() { # @test\n  [[ a && b ]]\n}\n";
-    let r = analyze_source(Path::new("t.bats"), src);
+    let r = analyze_source(guard::AnalysisParams::new(Path::new("t.bats"), src).with_ir(to_ir));
     let f = find(&r.functions, "check").unwrap();
     assert_eq!(f.kind, "test");
     assert_eq!(f.cognitive, 1);

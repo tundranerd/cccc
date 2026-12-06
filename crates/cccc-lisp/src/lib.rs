@@ -70,10 +70,14 @@ impl Dialect {
 /// scored [`FileReport`]. Common Lisp / Emacs Lisp are lowered here; Scheme /
 /// Clojure delegate to their standalone crates.
 pub fn analyze_as(dialect: Dialect, path: &Path, source: &str) -> FileReport {
-    match dialect {
-        Dialect::CommonLisp => commonlisp::analyze_source(path, source),
-        Dialect::EmacsLisp => emacslisp::analyze_source(path, source),
-        Dialect::Scheme => cccc_scheme::analyze_source(path, source),
-        Dialect::Clojure => cccc_clojure::analyze_source(path, source),
-    }
+    type ToIr = fn(&Path, &str) -> (Vec<cccc_lisp_kit::Node>, Vec<String>);
+    type Analyze = fn(&mut cccc_lisp_kit::AnalysisParams<'_>) -> FileReport;
+    let (analyze, to_ir): (Analyze, ToIr) = match dialect {
+        Dialect::CommonLisp => (commonlisp::analyze_source, commonlisp::to_ir),
+        Dialect::EmacsLisp => (emacslisp::analyze_source, emacslisp::to_ir),
+        Dialect::Scheme => (cccc_scheme::analyze_source, cccc_scheme::to_ir),
+        Dialect::Clojure => (cccc_clojure::analyze_source, cccc_clojure::to_ir),
+    };
+    let mut params = cccc_lisp_kit::AnalysisParams::new(path, source);
+    analyze(params.with_ir(to_ir))
 }

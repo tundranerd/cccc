@@ -18,14 +18,20 @@
 //! `and`/`or`) — plus its [`Options`] reader preset.
 //!
 //! ```ignore
-//! pub fn analyze_source(path: &Path, source: &str) -> FileReport {
-//!     cccc_lisp_kit::analyze(&Options::scheme(), lower_list, logical_op, path, source)
+//! pub fn analyze_source(params: &mut AnalysisParams<'_>) -> FileReport {
+//!     cccc_lisp_kit::analyze(&Options::scheme(), lower_list, logical_op, params)
 //! }
 //! ```
 
 use std::path::Path;
 
+pub use cccc_core::annotations::CommentStyle;
 use cccc_core::guard;
+
+/// Every Lisp dialect here comments with `;` to end of line, so the style is the
+/// kit's own concern rather than a per-dialect parameter.
+pub const STYLE: CommentStyle = CommentStyle::SEMICOLON;
+pub use cccc_core::guard::AnalysisParams;
 pub use cccc_core::ir::{LogicalOp, Node, SwitchCase};
 pub use cccc_core::report::{FileReport, FunctionReport};
 pub use lispexp::{Datum, DatumKind, Delim, Options, Region, Walk, parse, walk_regions};
@@ -210,12 +216,14 @@ pub fn analyze(
     options: &Options,
     lower_list: LowerListFn,
     logical_op: LogicalOpFn,
-    path: &Path,
-    source: &str,
+    params: &mut guard::AnalysisParams<'_>,
 ) -> FileReport {
-    guard::analyze(path, source, |_, source| {
-        lower(options, lower_list, logical_op, source)
-    })
+    // The dialect preset and dispatch `fn`s ride in the boxed closure, so no
+    // per-call context has to be parked anywhere. `Box<dyn Fn>` is `'static`, so
+    // the preset (a small immutable value) is cloned rather than borrowed.
+    let options = options.clone();
+    let to_ir = move |_: &Path, source: &str| lower(&options, lower_list, logical_op, source);
+    guard::analyze(params.with_ir(to_ir).with_style(&STYLE))
 }
 
 /// The symbol text of a datum, if it is a symbol.
